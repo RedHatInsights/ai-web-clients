@@ -13,6 +13,7 @@
  * `StoredWidgetInstance.envelope` into an actual rendered widget.
  */
 
+import { isValidInteractionState, isValidWidgetEnvelope } from './widget-types';
 import type {
   InteractionRequestedEvent,
   InteractionState,
@@ -65,12 +66,7 @@ function toStoredEnvelope(payload: WidgetEnvelope): WidgetEnvelope {
     widget: payload.widget,
     schemaVersion: payload.schemaVersion,
     revision: payload.revision,
-    // Defensive fallback: an untrusted stream payload with a missing/
-    // malformed `input` must degrade to "no fields", never to `undefined` —
-    // downstream consumers (e.g. a widget renderer) assume an object and
-    // must not crash over a bad payload.
-    input:
-      payload.input && typeof payload.input === 'object' ? payload.input : {},
+    input: payload.input,
   };
 }
 
@@ -101,8 +97,22 @@ function toStoredInteractionState(
  * an emitted stream chunk (see `DefaultStreamingHandler`). Mutating in place
  * would silently change that earlier, already-delivered chunk's widget state
  * out from under it — e.g. a chunk recorded while an interaction was
- * `pending` would retroactively read as `answered` once it is. Returns true
- * if the store changed.
+ * `pending` would retroactively read as `answered` once it is.
+ *
+ * `executionId`/`invocationId`/`payload`/`interaction` all originate as
+ * untrusted backend JSON — the wire-level type guards only check an event's
+ * `type` tag, so by the time this runs, the declared TypeScript types are
+ * optimistic, not verified. Everything is re-validated here, the one choke
+ * point both the live stream (`DefaultStreamingHandler`) and the restore
+ * path (`getSessionInteractions` + `applySessionInteractionEvents`) funnel
+ * through, before a store key is built or a revision is compared: a
+ * missing/non-numeric revision would otherwise compare as `false` against
+ * every later value (the entry could never be replaced again), and a
+ * non-string id could otherwise throw out of the template-literal key below,
+ * aborting the whole stream rather than just this one bad packet. A
+ * malformed packet is simply ignored — the rest of the stream is unaffected.
+ *
+ * Returns true if the store changed.
  */
 function upsertStoreEntry(
   store: WidgetStore,
@@ -115,6 +125,17 @@ function upsertStoreEntry(
 ): boolean {
   const { executionId, invocationId, payload, interaction } = params;
   if (!payload) return false; // nothing to key a store entry on (no widgetId)
+
+  if (
+    typeof executionId !== 'string' ||
+    !executionId ||
+    typeof invocationId !== 'string' ||
+    !invocationId ||
+    !isValidWidgetEnvelope(payload) ||
+    (interaction !== undefined && !isValidInteractionState(interaction))
+  ) {
+    return false;
+  }
 
   const key = makeStoreKey(executionId, invocationId, payload.widgetId);
   const existing = store.get(key);

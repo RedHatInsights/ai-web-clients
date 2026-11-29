@@ -529,6 +529,54 @@ describe('MASClient', () => {
       expect(widgetChunk!.answer).not.toContain('Partial agent reasoning');
     });
 
+    it('skips a malformed widget packet and keeps processing the rest of the stream', async () => {
+      // A widget.upserted packet missing `revision` (or with a non-string
+      // widgetId) must not crash stream processing — it should be silently
+      // dropped so subsequent valid events (and the final answer) still come
+      // through, rather than rejecting the whole sendMessage() call.
+      mockFetch
+        .mockResolvedValueOnce({
+          ok: true,
+          json: () => Promise.resolve({ sessionId: 'session-abc-123' }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          body: ndjsonStream(
+            {
+              type: 'widget.upserted',
+              event_id: 'evt-1',
+              execution_id: 'exec-1',
+              invocation_id: 'inv-1',
+              node_uid: 'node-1',
+              payload: {
+                type: 'widget',
+                widgetId: 'w1',
+                widget: 'alert',
+                schemaVersion: '1',
+                // revision deliberately missing/malformed
+                input: {},
+              },
+              interaction: null,
+            },
+            {
+              type: 'llm_token',
+              node: 'n1',
+              display_name: 'Alpha',
+              chunk: 'Hello',
+            },
+            { type: 'stream_end' }
+          ),
+        })
+        .mockResolvedValueOnce(completedChatState('Hello'));
+
+      const result = await client.sendMessage('session-abc-123', 'Hi', {
+        stream: true,
+      });
+
+      expect(result.answer).toBe('Hello');
+      expect(result.additionalAttributes?.widgets).toBeUndefined();
+    });
+
     it('does not populate widgets for a turn with no widget packets', async () => {
       mockFetch
         .mockResolvedValueOnce({

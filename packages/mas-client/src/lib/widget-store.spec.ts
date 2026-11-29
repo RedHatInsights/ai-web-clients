@@ -154,9 +154,9 @@ describe('widget-store', () => {
       expect(extractWidgetInstances(store)[0].revision).toBe(2);
     });
 
-    it('defaults a malformed input to an empty object rather than crashing', () => {
+    it('rejects a malformed input rather than storing or crashing', () => {
       const store = createWidgetStore();
-      applyWidgetUpserted(
+      const changed = applyWidgetUpserted(
         store,
         widgetUpserted({
           payload: {
@@ -170,7 +170,64 @@ describe('widget-store', () => {
         })
       );
 
-      expect(extractWidgetInstances(store)[0].envelope.input).toEqual({});
+      expect(changed).toBe(false);
+      expect(store.size).toBe(0);
+    });
+
+    it('rejects a non-numeric revision instead of storing an entry that can never be replaced', () => {
+      const store = createWidgetStore();
+      const changed = applyWidgetUpserted(
+        store,
+        widgetUpserted({
+          payload: {
+            type: 'widget',
+            widgetId: 'w1',
+            widget: 'alert',
+            schemaVersion: '1',
+            revision: undefined as unknown as number,
+            input: {},
+          },
+        })
+      );
+
+      expect(changed).toBe(false);
+      expect(store.size).toBe(0);
+    });
+
+    it('rejects a widgetId that is not a string instead of risking a key-building crash', () => {
+      const store = createWidgetStore();
+      const hostileWidgetId = {
+        toString: null,
+        valueOf: null,
+      } as unknown as string;
+
+      expect(() =>
+        applyWidgetUpserted(
+          store,
+          widgetUpserted({
+            payload: {
+              type: 'widget',
+              widgetId: hostileWidgetId,
+              widget: 'alert',
+              schemaVersion: '1',
+              revision: 1,
+              input: {},
+            },
+          })
+        )
+      ).not.toThrow();
+      expect(store.size).toBe(0);
+    });
+
+    it('rejects an event with a non-string executionId/invocationId', () => {
+      const store = createWidgetStore();
+      const changed = applyWidgetUpserted(
+        store,
+        widgetUpserted({ execution_id: '' })
+      );
+
+      expect(changed).toBe(false);
+      expect(store.size).toBe(0);
     });
   });
 
@@ -235,6 +292,56 @@ describe('widget-store', () => {
       const changed = applyInteractionEvent(
         store,
         interactionRequested({ payload: null })
+      );
+
+      expect(changed).toBe(false);
+      expect(store.size).toBe(0);
+    });
+
+    it('rejects an interaction with an unknown status instead of storing it', () => {
+      const store = createWidgetStore();
+      const changed = applyInteractionEvent(
+        store,
+        interactionRequested({
+          interaction: {
+            interaction_id: 'int-1',
+            revision: 1,
+            status: 'bogus-status' as unknown as 'pending',
+            request: {
+              key: 'choice',
+              prompt: 'Pick one',
+              answer_schema: {},
+              timeout_seconds: null,
+            },
+            expires_at: null,
+            answer: null,
+          },
+        })
+      );
+
+      expect(changed).toBe(false);
+      expect(store.size).toBe(0);
+    });
+
+    it('rejects an interaction missing a numeric revision instead of storing it', () => {
+      const store = createWidgetStore();
+      const changed = applyInteractionEvent(
+        store,
+        interactionRequested({
+          interaction: {
+            interaction_id: 'int-1',
+            revision: undefined as unknown as number,
+            status: 'pending',
+            request: {
+              key: 'choice',
+              prompt: 'Pick one',
+              answer_schema: {},
+              timeout_seconds: null,
+            },
+            expires_at: null,
+            answer: null,
+          },
+        })
       );
 
       expect(changed).toBe(false);

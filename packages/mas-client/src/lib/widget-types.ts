@@ -153,3 +153,60 @@ export function isWidgetStreamEvent(
     type === 'interaction.updated'
   );
 }
+
+// ─── Deep validation ────────────────────────────────────────────────────────
+//
+// The guards above only check the `type` tag — enough to route a packet, not
+// enough to trust its contents. `payload`/`interaction` still arrive as
+// untrusted backend JSON cast straight through to typed fields. The
+// validators below are the gate `widget-store.ts` runs before ever building
+// a store key or comparing a revision: a missing/non-numeric `revision`
+// would compare as `false` against every later value (the entry could never
+// be replaced again), and a non-string `widgetId`/`interaction_id` could
+// otherwise reach a template-literal key build and throw.
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+const VALID_INTERACTION_STATUSES: ReadonlySet<InteractionStatus> = new Set([
+  'pending',
+  'answered',
+  'expired',
+  'cancelled',
+]);
+
+/** Structurally validates a `WidgetEnvelope` beyond its shallow `type` tag. */
+export function isValidWidgetEnvelope(
+  payload: unknown
+): payload is WidgetEnvelope {
+  if (!isPlainObject(payload)) return false;
+  return (
+    payload['type'] === 'widget' &&
+    isNonEmptyString(payload['widgetId']) &&
+    isNonEmptyString(payload['widget']) &&
+    isNonEmptyString(payload['schemaVersion']) &&
+    typeof payload['revision'] === 'number' &&
+    Number.isFinite(payload['revision']) &&
+    isPlainObject(payload['input'])
+  );
+}
+
+/** Structurally validates an `InteractionState` beyond its declared type. */
+export function isValidInteractionState(
+  interaction: unknown
+): interaction is InteractionState {
+  if (!isPlainObject(interaction)) return false;
+  const status = interaction['status'];
+  return (
+    isNonEmptyString(interaction['interaction_id']) &&
+    typeof interaction['revision'] === 'number' &&
+    Number.isFinite(interaction['revision']) &&
+    typeof status === 'string' &&
+    VALID_INTERACTION_STATUSES.has(status as InteractionStatus)
+  );
+}
