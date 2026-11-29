@@ -475,6 +475,60 @@ describe('MASClient', () => {
       ).toMatchObject({ interactionId: 'int-1', status: 'pending' });
     });
 
+    it('keeps the widget chunk answer as "Thinking..." even after prior llm_token text', async () => {
+      // A widget packet arriving mid-turn must follow the same
+      // pre-completion answer policy as llm_token chunks: hide the
+      // accumulated agent text until the turn completes. Only
+      // additionalAttributes should expose the widget early.
+      mockFetch
+        .mockResolvedValueOnce({
+          ok: true,
+          json: () => Promise.resolve({ sessionId: 'session-abc-123' }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          body: ndjsonStream(
+            {
+              type: 'llm_token',
+              node: 'n1',
+              display_name: 'Alpha',
+              chunk: 'Partial agent reasoning',
+            },
+            {
+              type: 'widget.upserted',
+              event_id: 'evt-1',
+              execution_id: 'exec-1',
+              invocation_id: 'inv-1',
+              node_uid: 'node-1',
+              payload: {
+                type: 'widget',
+                widgetId: 'w1',
+                widget: 'alert',
+                schemaVersion: '1',
+                revision: 1,
+                input: {},
+              },
+              interaction: null,
+            },
+            { type: 'stream_end' }
+          ),
+        })
+        .mockResolvedValueOnce(completedChatState('Final answer'));
+
+      const chunks: IStreamChunk<MASAdditionalAttributes>[] = [];
+      await client.sendMessage('session-abc-123', 'Hi', {
+        stream: true,
+        handleChunk: (c) => chunks.push(c),
+      });
+
+      const widgetChunk = chunks.find(
+        (c) => (c.additionalAttributes.widgets?.length ?? 0) > 0
+      );
+      expect(widgetChunk).toBeDefined();
+      expect(widgetChunk!.answer).toBe('Thinking...');
+      expect(widgetChunk!.answer).not.toContain('Partial agent reasoning');
+    });
+
     it('does not populate widgets for a turn with no widget packets', async () => {
       mockFetch
         .mockResolvedValueOnce({

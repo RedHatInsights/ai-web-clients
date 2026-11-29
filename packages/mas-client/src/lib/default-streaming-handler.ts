@@ -115,7 +115,7 @@ export class DefaultStreamingHandler {
             if (applySessionInteractionEvent(this.widgetStore, parsed)) {
               const widgetChunk: IStreamChunk<MASAdditionalAttributes> = {
                 messageId: this.messageId,
-                answer: this.messageBuffer || 'Thinking...',
+                answer: 'Thinking...',
                 conversationId: this.sessionId,
                 additionalAttributes: {
                   activeAgents: this.activeAgents(),

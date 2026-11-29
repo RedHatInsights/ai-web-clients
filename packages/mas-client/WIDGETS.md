@@ -47,12 +47,22 @@ NDJSON stream, interleaved with the regular `llm_token` / `tool_calling` /
 | `interaction.requested` | The agent is paused, waiting for a human answer to a widget. |
 | `interaction.updated` | Full-replacement status update for a previously requested interaction (e.g. `pending` → `answered`/`expired`/`cancelled`). |
 
-All three carry a `WidgetEnvelope` under `payload` — `{ type: 'widget',
-widgetId, widget, schemaVersion, revision, input }` — shaped to match
-`@redhat-cloud-services/mas-widget-registry`'s own `WidgetEnvelope` contract
-exactly, so a host can pass it straight into that package's renderer without
-remapping fields. `interaction.*` events additionally carry an
-`InteractionState` describing the pending/resolved HITL request.
+`widget.upserted` always carries a `WidgetEnvelope` under `payload` — `{
+type: 'widget', widgetId, widget, schemaVersion, revision, input }` — shaped
+to match `@redhat-cloud-services/mas-widget-registry`'s own `WidgetEnvelope`
+contract exactly, so a host can pass it straight into that package's
+renderer without remapping fields. `interaction.requested` and
+`interaction.updated` *usually* carry the same `WidgetEnvelope` under
+`payload` alongside an `InteractionState` describing the pending/resolved
+HITL request, but `payload` can also be `null` on those two — the backend's
+way of asking for a generic prompt/answer-schema form instead of a named
+widget. `widget-store.ts` does not record a null-`payload` event (there is no
+`widgetId` to key an entry on), so a null-payload interaction is **not**
+represented in `widgets` or `hasPendingInteraction` at all. A host that only
+watches those two fields will silently miss it; handling a widget-less
+interaction requires a separate path keyed off the raw
+`SessionInteractionEvent.interaction` data, which is not yet implemented
+anywhere in this stack.
 
 The same three event shapes are also returned by `GET
 /session.interactions`, used to restore widget state after a reconnect, page
@@ -87,7 +97,7 @@ POST /session.interaction.reply  →  replyToInteraction(reply)
 | File | What it adds |
 |---|---|
 | `src/lib/widget-types.ts` | The wire types: `WidgetEnvelope`, `WidgetUpsertedEvent`, `InteractionState`/`InteractionRequest`, `InteractionIdentity`/`InteractionReply`, `InteractionRequestedEvent`/`InteractionUpdatedEvent`, `SessionInteractionEvent` (the union), `ReplyToInteractionResponse`, and type guards (`isWidgetUpsertedEvent`, `isInteractionRequestedEvent`, `isInteractionUpdatedEvent`, `isWidgetStreamEvent`). |
-| `src/lib/widget-store.ts` | A pure, framework-agnostic `Map`-based store that applies stream/restore events, deduplicates by revision (display and interaction tracked independently), and extracts widget instances — optionally scoped to one `executionId` so widgets from one conversation turn don't leak onto another. No React, no rendering — importable by any host. |
+| `src/lib/widget-store.ts` | A pure, framework-agnostic `Map`-based store that applies stream/restore events, deduplicates by revision (display and interaction tracked independently), and extracts widget instances — optionally scoped to one `executionId` so widgets from one conversation turn don't leak onto another. Also exports `applyWidgetInstance`, the revision-safe way to fold a `StoredWidgetInstance` straight from a stream chunk into a separately-owned `WidgetStore`. No React, no rendering — importable by any host. |
 | `src/lib/types.ts` | `MASAdditionalAttributes` gained two fields: `widgets?: StoredWidgetInstance[]` and `hasPendingInteraction?: boolean`. |
 | `src/lib/client.ts` | Two new `MASClient` methods: `getSessionInteractions(sessionId, executionId?)` (`GET /api/sessions/session.interactions`) and `replyToInteraction(reply)` (`POST /api/sessions/session.interaction.reply`). |
 | `src/lib/default-streaming-handler.ts` | The NDJSON loop now recognizes widget/interaction packets separately from the existing `StreamEventType` union, applies them to a per-turn `WidgetStore`, and merges `widgets` / `hasPendingInteraction` into **every** emitted chunk's `additionalAttributes` (same pattern already used for `activeAgents`). The text stream is never paused for a widget/interaction event — the agent may keep emitting tokens until the backend itself decides to pause. |
@@ -102,13 +112,14 @@ additive data riding on the existing `additionalAttributes` channel that
 ### Watching for widgets during a live turn
 
 ```typescript
-import { MASClient } from '@redhat-cloud-services/mas-client';
+import { MASClient, MASAdditionalAttributes } from '@redhat-cloud-services/mas-client';
+import { IStreamChunk } from '@redhat-cloud-services/ai-client-common';
 
 const client = new MASClient({ baseUrl, blueprintId });
 
 await client.sendMessage(conversationId, 'Which product are you using?', {
   stream: true,
-  handleChunk: (chunk) => {
+  handleChunk: (chunk: IStreamChunk<MASAdditionalAttributes>) => {
     if (chunk.additionalAttributes.widgets?.length) {
       // A widget/interaction packet arrived — render is expected.
       renderWidgets(chunk.additionalAttributes.widgets);
@@ -158,11 +169,45 @@ applySessionInteractionEvents(store, events);
 const widgets = extractWidgetInstances(store, executionId);
 ```
 
+### Merging live widgets into that same shared store
+
 A host that needs widget state across more than one `sendMessage` call (e.g.
 restoring a whole session's worth of turns) owns its own long-lived
-`WidgetStore` and feeds it from both `getSessionInteractions` and the
-`widgets` it reads off stream chunks — `DefaultStreamingHandler`'s internal
-store is scoped to a single turn, the same way `activeAgents` already is.
+`WidgetStore` and feeds it from both `getSessionInteractions` above and the
+live `widgets` it reads off stream chunks — `DefaultStreamingHandler`'s
+internal store is scoped to a single turn, the same way `activeAgents`
+already is.
+
+The two feeds carry different shapes, though: `getSessionInteractions`
+returns raw `SessionInteractionEvent` wire packets (for
+`applySessionInteractionEvents`), while a chunk's `widgets` are already
+resolved `StoredWidgetInstance` snapshots. Don't write those snapshots into
+the shared store with `Map.set` directly — that bypasses the per-facet
+revision checks, and an older live snapshot can then clobber a newer
+restored facet (for example, a restored `answered` interaction reverting to
+`pending`). Use `applyWidgetInstance`, which runs the same revision-aware
+merge `upsertStoreEntry` uses internally — comparing `envelope.revision` and
+`interaction.revision` independently and writing only the facet that
+actually advanced:
+
+```typescript
+import {
+  applyWidgetInstance,
+  MASAdditionalAttributes,
+} from '@redhat-cloud-services/mas-client';
+import { IStreamChunk } from '@redhat-cloud-services/ai-client-common';
+
+// `store` is the same long-lived WidgetStore seeded via
+// getSessionInteractions above.
+await client.sendMessage(conversationId, 'Which version?', {
+  stream: true,
+  handleChunk: (chunk: IStreamChunk<MASAdditionalAttributes>) => {
+    chunk.additionalAttributes.widgets?.forEach((instance) => {
+      applyWidgetInstance(store, instance);
+    });
+  },
+});
+```
 
 ## What is intentionally *not* here
 

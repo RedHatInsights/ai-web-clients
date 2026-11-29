@@ -95,7 +95,14 @@ function toStoredInteractionState(
  * own, so an interaction status change doesn't require a new display
  * revision (and vice versa).
  *
- * Returns true if the store changed.
+ * Replaces the stored instance with a new object rather than mutating the
+ * existing one in place: `extractWidgetInstances` hands out these objects by
+ * reference, and a caller may have already embedded a previous snapshot in
+ * an emitted stream chunk (see `DefaultStreamingHandler`). Mutating in place
+ * would silently change that earlier, already-delivered chunk's widget state
+ * out from under it — e.g. a chunk recorded while an interaction was
+ * `pending` would retroactively read as `answered` once it is. Returns true
+ * if the store changed.
  */
 function upsertStoreEntry(
   store: WidgetStore,
@@ -110,36 +117,29 @@ function upsertStoreEntry(
   if (!payload) return false; // nothing to key a store entry on (no widgetId)
 
   const key = makeStoreKey(executionId, invocationId, payload.widgetId);
-  let existing = store.get(key);
-  let changed = false;
+  const existing = store.get(key);
 
-  if (!existing) {
-    existing = {
-      key,
-      executionId,
-      invocationId,
-      widgetId: payload.widgetId,
-      revision: payload.revision,
-      envelope: toStoredEnvelope(payload),
-    };
-    store.set(key, existing);
-    changed = true;
-  } else if (payload.revision > existing.revision) {
-    existing.revision = payload.revision;
-    existing.envelope = toStoredEnvelope(payload);
-    changed = true;
-  }
+  const hasNewEnvelope = !existing || payload.revision > existing.revision;
+  const hasNewInteraction =
+    !!interaction &&
+    (!existing?.interaction ||
+      interaction.revision > existing.interaction.revision);
 
-  if (
-    interaction &&
-    (!existing.interaction ||
-      interaction.revision > existing.interaction.revision)
-  ) {
-    existing.interaction = toStoredInteractionState(interaction);
-    changed = true;
-  }
+  if (!hasNewEnvelope && !hasNewInteraction) return false;
 
-  return changed;
+  const next: StoredWidgetInstance = {
+    key,
+    executionId,
+    invocationId,
+    widgetId: payload.widgetId,
+    revision: hasNewEnvelope ? payload.revision : existing!.revision,
+    envelope: hasNewEnvelope ? toStoredEnvelope(payload) : existing!.envelope,
+    interaction: hasNewInteraction
+      ? toStoredInteractionState(interaction!)
+      : existing?.interaction,
+  };
+  store.set(key, next);
+  return true;
 }
 
 /** Applies a single `widget.upserted` event to the store. */
@@ -197,6 +197,53 @@ export function applySessionInteractionEvents(
     if (applySessionInteractionEvent(store, event)) changed = true;
   }
   return changed;
+}
+
+/**
+ * Merges one already-deduplicated `StoredWidgetInstance` — as found in a
+ * stream chunk's `additionalAttributes.widgets` — into a separate,
+ * longer-lived `WidgetStore` a host owns (e.g. one spanning a whole restored
+ * session rather than a single `sendMessage` turn).
+ *
+ * Use this, not `applySessionInteractionEvent(s)`, for that case:
+ * `widgets` on a chunk are already-resolved `StoredWidgetInstance` snapshots,
+ * not raw `SessionInteractionEvent` wire packets, so the `apply*Event`
+ * helpers above don't accept them. Writing a live snapshot into a shared
+ * store with `Map.set` directly would bypass the per-facet revision checks —
+ * an older live snapshot could then clobber a newer value restored via
+ * `getSessionInteractions` (e.g. an already-`answered` interaction reverting
+ * to `pending`). This compares `envelope`'s revision and `interaction`'s
+ * revision independently, exactly like `upsertStoreEntry`, and writes only
+ * the facet that actually advanced.
+ *
+ * Returns true if the store changed.
+ */
+export function applyWidgetInstance(
+  store: WidgetStore,
+  instance: StoredWidgetInstance
+): boolean {
+  const existing = store.get(instance.key);
+
+  const hasNewEnvelope = !existing || instance.revision > existing.revision;
+  const hasNewInteraction =
+    !!instance.interaction &&
+    (!existing?.interaction ||
+      instance.interaction.revision > existing.interaction.revision);
+
+  if (existing && !hasNewEnvelope && !hasNewInteraction) return false;
+
+  store.set(instance.key, {
+    key: instance.key,
+    executionId: instance.executionId,
+    invocationId: instance.invocationId,
+    widgetId: instance.widgetId,
+    revision: hasNewEnvelope ? instance.revision : existing!.revision,
+    envelope: hasNewEnvelope ? instance.envelope : existing!.envelope,
+    interaction: hasNewInteraction
+      ? instance.interaction
+      : existing?.interaction,
+  });
+  return true;
 }
 
 /**

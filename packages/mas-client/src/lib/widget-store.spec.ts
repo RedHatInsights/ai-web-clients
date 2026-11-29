@@ -1,6 +1,7 @@
 import {
   applyInteractionEvent,
   applySessionInteractionEvents,
+  applyWidgetInstance,
   applyWidgetUpserted,
   createWidgetStore,
   extractMessageExecutionIds,
@@ -126,6 +127,33 @@ describe('widget-store', () => {
       });
     });
 
+    it('does not mutate a previously extracted instance when a later update arrives', () => {
+      // extractWidgetInstances hands out store entries by reference. A caller
+      // may have already embedded one of these in an emitted stream chunk —
+      // a later update must not retroactively change that earlier snapshot.
+      const store = createWidgetStore();
+      applyWidgetUpserted(store, widgetUpserted());
+      const firstSnapshot = extractWidgetInstances(store)[0];
+
+      applyWidgetUpserted(
+        store,
+        widgetUpserted({
+          payload: {
+            type: 'widget',
+            widgetId: 'w1',
+            widget: 'alert',
+            schemaVersion: '1',
+            revision: 2,
+            input: { message: 'updated' },
+          },
+        })
+      );
+
+      expect(firstSnapshot.revision).toBe(1);
+      expect(firstSnapshot.envelope.input).toEqual({ message: 'hi' });
+      expect(extractWidgetInstances(store)[0].revision).toBe(2);
+    });
+
     it('defaults a malformed input to an empty object rather than crashing', () => {
       const store = createWidgetStore();
       applyWidgetUpserted(
@@ -157,6 +185,9 @@ describe('widget-store', () => {
         status: 'pending',
         revision: 1,
       });
+      // Simulates a host that embedded this snapshot in an already-emitted
+      // stream chunk (e.g. DefaultStreamingHandler's `widgets` array).
+      const pendingSnapshot = instance;
 
       // A status transition (pending -> answered) with the *same* display
       // revision must still be picked up, since each facet is versioned on
@@ -191,6 +222,12 @@ describe('widget-store', () => {
       });
       // Display revision untouched by the interaction-only update.
       expect(updated.revision).toBe(1);
+      // The earlier, already-"emitted" snapshot must still read pending —
+      // the update must not have mutated it in place.
+      expect(pendingSnapshot.interaction).toMatchObject({
+        status: 'pending',
+        revision: 1,
+      });
     });
 
     it('is a no-op when payload is null (widget-less interaction, not yet supported)', () => {
@@ -228,6 +265,139 @@ describe('widget-store', () => {
       expect(extractWidgetInstances(store, 'exec-1')).toHaveLength(1);
       expect(extractWidgetInstances(store, 'exec-2')).toHaveLength(1);
     });
+  });
+
+  describe('applyWidgetInstance', () => {
+    it('inserts a live snapshot into a separate store', () => {
+      const liveStore = createWidgetStore();
+      const sourceStore = createWidgetStore();
+      applyWidgetUpserted(sourceStore, widgetUpserted());
+      const snapshot = extractWidgetInstances(sourceStore)[0];
+
+      const changed = applyWidgetInstance(liveStore, snapshot);
+
+      expect(changed).toBe(true);
+      expect(extractWidgetInstances(liveStore)).toHaveLength(1);
+      expect(extractWidgetInstances(liveStore)[0].envelope.input).toEqual({
+        message: 'hi',
+      });
+    });
+
+    it('does not let a stale live envelope revision clobber a newer restored one', () => {
+      const store = createWidgetStore();
+      // Restored state already has display revision 2.
+      applyWidgetUpserted(
+        store,
+        widgetUpserted({
+          payload: {
+            type: 'widget',
+            widgetId: 'w1',
+            widget: 'alert',
+            schemaVersion: '1',
+            revision: 2,
+            input: { message: 'restored' },
+          },
+        })
+      );
+
+      // A stale live chunk snapshot still at revision 1 arrives late.
+      const staleSnapshot = extractWidgetInstances(sourceStoreAtRevision1())[0];
+      const changed = applyWidgetInstance(store, staleSnapshot);
+
+      expect(changed).toBe(false);
+      expect(extractWidgetInstances(store)[0].envelope.input).toEqual({
+        message: 'restored',
+      });
+    });
+
+    it('does not let a stale live interaction revision revert a newer restored answer', () => {
+      const store = createWidgetStore();
+      applyInteractionEvent(
+        store,
+        interactionRequested({
+          interaction: {
+            interaction_id: 'int-1',
+            revision: 2,
+            status: 'answered',
+            request: {
+              key: 'choice',
+              prompt: 'Pick one',
+              answer_schema: {},
+              timeout_seconds: null,
+            },
+            expires_at: null,
+            answer: { selected: 'A' },
+          },
+        })
+      );
+
+      // A stale live snapshot still shows the interaction pending at revision 1.
+      const staleSourceStore = createWidgetStore();
+      applyInteractionEvent(staleSourceStore, interactionRequested());
+      const staleSnapshot = extractWidgetInstances(staleSourceStore)[0];
+
+      const changed = applyWidgetInstance(store, staleSnapshot);
+
+      expect(changed).toBe(false);
+      expect(extractWidgetInstances(store)[0].interaction).toMatchObject({
+        status: 'answered',
+        revision: 2,
+      });
+    });
+
+    it('advances only the facet that actually has a newer revision', () => {
+      const store = createWidgetStore();
+      // Restored: display revision 2, no interaction yet.
+      applyWidgetUpserted(
+        store,
+        widgetUpserted({
+          payload: {
+            type: 'widget',
+            widgetId: 'w1',
+            widget: 'alert',
+            schemaVersion: '1',
+            revision: 2,
+            input: { message: 'restored' },
+          },
+        })
+      );
+
+      // Live snapshot: stale display revision 1, but a fresh interaction.
+      // Same widgetId as the restored entry above, so this targets the same
+      // store key.
+      const liveSourceStore = createWidgetStore();
+      applyInteractionEvent(
+        liveSourceStore,
+        interactionRequested({
+          payload: {
+            type: 'widget',
+            widgetId: 'w1',
+            widget: 'multiple-choice',
+            schemaVersion: '1',
+            revision: 1,
+            input: { title: 'Pick one' },
+          },
+        })
+      );
+      const liveSnapshot = extractWidgetInstances(liveSourceStore)[0];
+
+      const changed = applyWidgetInstance(store, liveSnapshot);
+
+      expect(changed).toBe(true);
+      const result = extractWidgetInstances(store)[0];
+      expect(result.revision).toBe(2);
+      expect(result.envelope.input).toEqual({ message: 'restored' });
+      expect(result.interaction).toMatchObject({
+        status: 'pending',
+        revision: 1,
+      });
+    });
+
+    function sourceStoreAtRevision1() {
+      const sourceStore = createWidgetStore();
+      applyWidgetUpserted(sourceStore, widgetUpserted());
+      return sourceStore;
+    }
   });
 
   describe('extractMessageExecutionIds', () => {
