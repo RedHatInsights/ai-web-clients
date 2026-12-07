@@ -13,7 +13,11 @@
  * `StoredWidgetInstance.envelope` into an actual rendered widget.
  */
 
-import { isValidInteractionState, isValidWidgetEnvelope } from './widget-types';
+import {
+  isValidInteractionState,
+  isValidWidgetEnvelope,
+  isWidgetStreamEvent,
+} from './widget-types';
 import type {
   InteractionRequestedEvent,
   InteractionState,
@@ -195,14 +199,30 @@ export function applyInteractionEvent(
   });
 }
 
-/** Applies a single stream/restore event, routing by its `type`. */
+/**
+ * Applies a single stream/restore event, routing by its `type`.
+ *
+ * `event` is untrusted backend JSON (see `upsertStoreEntry`'s doc comment) —
+ * it may be `null`/`undefined` or carry a `type` this package doesn't
+ * recognize. `isWidgetStreamEvent` is checked first, before any property of
+ * `event` is read, so a malformed entry is simply skipped (`false`) instead
+ * of throwing (a null here would otherwise abort the whole batch in
+ * `applySessionInteractionEvents`) or being misrouted into the interaction
+ * branch by a permissive fallback `else`.
+ */
 export function applySessionInteractionEvent(
   store: WidgetStore,
   event: SessionInteractionEvent
 ): boolean {
-  return event.type === 'widget.upserted'
-    ? applyWidgetUpserted(store, event)
-    : applyInteractionEvent(store, event);
+  if (!isWidgetStreamEvent(event)) return false;
+
+  switch (event.type) {
+    case 'widget.upserted':
+      return applyWidgetUpserted(store, event);
+    case 'interaction.requested':
+    case 'interaction.updated':
+      return applyInteractionEvent(store, event);
+  }
 }
 
 /**

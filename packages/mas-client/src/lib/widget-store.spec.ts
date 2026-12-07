@@ -372,6 +372,40 @@ describe('widget-store', () => {
       expect(extractWidgetInstances(store, 'exec-1')).toHaveLength(1);
       expect(extractWidgetInstances(store, 'exec-2')).toHaveLength(1);
     });
+
+    it('skips null and unrecognized-type entries without throwing, keeping valid ones', () => {
+      const store = createWidgetStore();
+      const unknownEvent = {
+        type: 'something.else',
+        event_id: 'evt-x',
+        execution_id: 'exec-1',
+        invocation_id: 'inv-1',
+        node_uid: 'node-1',
+        payload: {
+          type: 'widget',
+          widgetId: 'w-unknown',
+          widget: 'alert',
+          schemaVersion: '1',
+          revision: 1,
+          input: {},
+        },
+        interaction: null,
+      };
+
+      let changed = false;
+      expect(() => {
+        changed = applySessionInteractionEvents(store, [
+          null as never,
+          unknownEvent as never,
+          widgetUpserted(),
+        ]);
+      }).not.toThrow();
+
+      expect(changed).toBe(true);
+      const instances = extractWidgetInstances(store);
+      expect(instances).toHaveLength(1);
+      expect(instances[0].widgetId).toBe('w1');
+    });
   });
 
   describe('applyWidgetInstance', () => {

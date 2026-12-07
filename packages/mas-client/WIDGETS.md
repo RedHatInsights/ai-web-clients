@@ -92,16 +92,62 @@ contracts. `mas-client`'s job is just to ship the reply:
 POST /session.interaction.reply  →  replyToInteraction(reply)
 ```
 
+## Worked example: one widget, start to finish
+
+[`src/lib/widget-examples.ts`](src/lib/widget-examples.ts) is a stable,
+importable fixture — the **one shared example** any host integrating
+`mas-client` (e.g. `astro-virtual-assistant-frontend`) can link to directly
+instead of re-deriving the protocol from scratch. It is exported from the
+package (`import { exampleWidgetUpsertedEvent, ... } from
+'@redhat-cloud-services/mas-client'`), and every claim below is asserted by a
+real test in [`src/lib/widget-examples.spec.ts`](src/lib/widget-examples.spec.ts)
+that runs these exact objects through `MASClient` end to end — if this table
+ever drifts from reality, that test fails.
+
+It tells one continuous story for a single `multiple-choice` widget instance
+(`widgetId: 'widget-product-choice'`), using static example data — "Which Red
+Hat product are you using?" with three options — across five wire events:
+
+| Step | Event (`type`) | `envelope.revision` | `interaction` | What it proves |
+|---|---|---|---|---|
+| 1 | `widget.upserted` | 1 | — | The wire event (`exampleWidgetUpsertedEvent`) and the exact `StoredWidgetInstance` a host sees in `handleChunk`'s `additionalAttributes.widgets`. |
+| 2 | `widget.upserted` (`exampleWidgetUpsertedReplayEvent`) | 1 *(unchanged)* | — | An identical replay is deduplicated: still exactly one widget, no new live chunk. |
+| 3 | `widget.upserted` (`exampleWidgetUpsertedRevisionBumpEvent`) | 2 | — | A higher display revision updates the *same* widget key (same `key`), not a second entry — now with a 4th option. |
+| 4 | `interaction.requested` (`exampleInteractionRequestedEvent`) | 2 *(unchanged)* | revision **1**, `pending` | The agent pauses. `payload` repeats the current envelope unchanged; `interaction` is a brand-new, independent counter. |
+| 5 | `interaction.updated` (`exampleInteractionAnsweredEvent`) | 2 *(unchanged)* | revision **2**, `answered` | The person's answer (`{ selected: 'OpenShift AI' }`) resolves the interaction — the display envelope never changes. |
+
+Step 4 is the one fact every integration must get right: at the moment a
+host builds a reply, `envelope.revision` is **2** and `interaction.revision`
+is **1** — deliberately different numbers, because they are independent
+counters (see "Revisions matter" above) and will not usually match in a real
+session. `exampleInteractionReply` is the correct reply, built from
+`exampleInteractionRequestedEvent.interaction.revision`:
+
+```typescript
+export const exampleInteractionReply: InteractionReply = {
+  sessionId: EXAMPLE_SESSION_ID,
+  executionId: EXAMPLE_EXECUTION_ID,
+  interactionId: EXAMPLE_INTERACTION_ID,
+  revision: exampleInteractionRequestedEvent.interaction.revision, // 1 — not envelope.revision (2)
+  answer: { selected: 'OpenShift AI' },
+};
+```
+
+Sending `envelope.revision` (2) instead would be rejected by the backend as
+stale/mismatched — it refers to the display content, not the pending
+interaction being answered.
+
 ## What was added to this codebase
 
 | File | What it adds |
 |---|---|
-| `src/lib/widget-types.ts` | The wire types: `WidgetEnvelope`, `WidgetUpsertedEvent`, `InteractionState`/`InteractionRequest`, `InteractionIdentity`/`InteractionReply`, `InteractionRequestedEvent`/`InteractionUpdatedEvent`, `SessionInteractionEvent` (the union), `ReplyToInteractionResponse`, and type guards (`isWidgetUpsertedEvent`, `isInteractionRequestedEvent`, `isInteractionUpdatedEvent`, `isWidgetStreamEvent`). |
-| `src/lib/widget-store.ts` | A pure, framework-agnostic `Map`-based store that applies stream/restore events, deduplicates by revision (display and interaction tracked independently), and extracts widget instances — optionally scoped to one `executionId` so widgets from one conversation turn don't leak onto another. Also exports `applyWidgetInstance`, the revision-safe way to fold a `StoredWidgetInstance` straight from a stream chunk into a separately-owned `WidgetStore`. No React, no rendering — importable by any host. |
+| `src/lib/widget-types.ts` | The wire types: `WidgetEnvelope`, `WidgetUpsertedEvent`, `InteractionState`/`InteractionRequest`, `InteractionIdentity`/`InteractionReply`, `InteractionRequestedEvent`/`InteractionUpdatedEvent`, `SessionInteractionEvent` (the union), `ReplyToInteractionResponse`, shallow type guards (`isWidgetUpsertedEvent`, `isInteractionRequestedEvent`, `isInteractionUpdatedEvent`, `isWidgetStreamEvent`), and deep structural validators (`isValidWidgetEnvelope`, `isValidInteractionState`) that check IDs/revision/`input` shape beyond the `type` tag. |
+| `src/lib/widget-store.ts` | A pure, framework-agnostic `Map`-based store that applies stream/restore events, deduplicates by revision (display and interaction tracked independently), and extracts widget instances — optionally scoped to one `executionId` so widgets from one conversation turn don't leak onto another. Runs every event through the validators above before touching the store, so a malformed packet is dropped rather than corrupting state or crashing the stream. Also exports `applyWidgetInstance`, the revision-safe way to fold a `StoredWidgetInstance` straight from a stream chunk into a separately-owned `WidgetStore`. No React, no rendering — importable by any host. |
+| `src/lib/widget-examples.ts` | The shared, test-backed fixture from the worked example above — a stable path any host can import or link to. |
 | `src/lib/types.ts` | `MASAdditionalAttributes` gained two fields: `widgets?: StoredWidgetInstance[]` and `hasPendingInteraction?: boolean`. |
 | `src/lib/client.ts` | Two new `MASClient` methods: `getSessionInteractions(sessionId, executionId?)` (`GET /api/sessions/session.interactions`) and `replyToInteraction(reply)` (`POST /api/sessions/session.interaction.reply`). |
 | `src/lib/default-streaming-handler.ts` | The NDJSON loop now recognizes widget/interaction packets separately from the existing `StreamEventType` union, applies them to a per-turn `WidgetStore`, and merges `widgets` / `hasPendingInteraction` into **every** emitted chunk's `additionalAttributes` (same pattern already used for `activeAgents`). The text stream is never paused for a widget/interaction event — the agent may keep emitting tokens until the backend itself decides to pause. |
-| `src/lib/index.ts` | Exports the two new modules. |
+| `src/lib/index.ts` | Exports the new modules. |
 
 Nothing about `sendMessage`'s public signature changed — widgets are purely
 additive data riding on the existing `additionalAttributes` channel that
@@ -224,7 +270,9 @@ await client.sendMessage(conversationId, 'Which version?', {
 
 ## Tests
 
-See `src/lib/widget-store.spec.ts` for the store's dedup/revision behavior,
-and the `sendMessage (streaming) — widgets` and `getSessionInteractions` /
-`replyToInteraction` blocks in `src/lib/mas-client.spec.ts` for the client
-and streaming-handler integration.
+See `src/lib/widget-store.spec.ts` for the store's dedup/revision/validation
+behavior, `src/lib/widget-examples.spec.ts` for the worked example above run
+end to end through `MASClient`, and the `sendMessage (streaming) — widgets`
+and `getSessionInteractions` / `replyToInteraction` blocks in
+`src/lib/mas-client.spec.ts` for the client and streaming-handler
+integration.

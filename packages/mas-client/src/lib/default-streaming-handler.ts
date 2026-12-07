@@ -7,6 +7,7 @@ import {
   ActiveAgent,
   MASAdditionalAttributes,
   SessionChatResponse,
+  SessionStatus,
 } from './types';
 import { StreamEvent, isEmpty } from './streaming-types';
 import { isWidgetStreamEvent } from './widget-types';
@@ -24,6 +25,12 @@ import {
  * newline-delimited JSON events, accumulating llm_token chunks into the answer.
  * On stream_end, fetches the final chat state via getChatState callback.
  */
+const TERMINAL_SESSION_STATUSES: ReadonlySet<SessionStatus> = new Set([
+  'COMPLETED',
+  'FAILED',
+  'CANCELLED',
+]);
+
 export class DefaultStreamingHandler {
   private messageBuffer = '';
   private agentMap = new Map<string, ActiveAgent>();
@@ -58,15 +65,31 @@ export class DefaultStreamingHandler {
    * `additionalAttributes`, once any widget/interaction event has arrived on
    * this turn's stream. Omitted entirely (not an empty array) for ordinary
    * turns that never touch a widget, so existing consumers see no change.
+   *
+   * `sessionStatus`, when known (the `stream_error` chunk and the final
+   * chunk after `getChatState` both know it), forces `hasPendingInteraction`
+   * to `false` once the session has reached a terminal status. If the
+   * stream ends (or errors) before a pending interaction's resolution ever
+   * arrives, the interaction can no longer be answered — the backend is
+   * done with this turn — so the flag must not keep telling a host to treat
+   * it as still awaiting a reply (e.g. leaving its composer disabled). The
+   * `widgets` array itself is left untouched: it still truthfully shows that
+   * particular interaction as `pending`, since it was never actually
+   * resolved — only the convenience boolean is overridden.
    */
-  private widgetAttributes(): Partial<MASAdditionalAttributes> {
+  private widgetAttributes(
+    sessionStatus?: SessionStatus
+  ): Partial<MASAdditionalAttributes> {
     if (this.widgetStore.size === 0) return {};
     const widgets = extractWidgetInstances(this.widgetStore);
+    const isTerminal =
+      sessionStatus !== undefined &&
+      TERMINAL_SESSION_STATUSES.has(sessionStatus);
     return {
       widgets,
-      hasPendingInteraction: widgets.some(
-        (widget) => widget.interaction?.status === 'pending'
-      ),
+      hasPendingInteraction:
+        !isTerminal &&
+        widgets.some((widget) => widget.interaction?.status === 'pending'),
     };
   }
 
@@ -182,7 +205,7 @@ export class DefaultStreamingHandler {
                   status: 'FAILED',
                   status_message: event.error,
                   activeAgents: this.activeAgents(),
-                  ...this.widgetAttributes(),
+                  ...this.widgetAttributes('FAILED'),
                 },
               };
               this.handleChunk(errorChunk);
@@ -212,7 +235,7 @@ export class DefaultStreamingHandler {
           status: chatState.status,
           status_message: chatState.status_message,
           activeAgents: this.activeAgents(),
-          ...this.widgetAttributes(),
+          ...this.widgetAttributes(chatState.status),
         };
 
         const finalChunk: IStreamChunk<MASAdditionalAttributes> = {

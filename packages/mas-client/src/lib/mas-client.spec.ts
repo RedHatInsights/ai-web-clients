@@ -461,11 +461,13 @@ describe('MASClient', () => {
         .mockResolvedValueOnce(completedChatState(''));
 
       const chunks: IStreamChunk<MASAdditionalAttributes>[] = [];
-      await client.sendMessage('session-abc-123', 'Hi', {
+      const result = await client.sendMessage('session-abc-123', 'Hi', {
         stream: true,
         handleChunk: (c) => chunks.push(c),
       });
 
+      // The intermediate chunk, emitted while the stream is still live,
+      // correctly reports the interaction as pending.
       const pendingChunk = chunks.find(
         (c) => c.additionalAttributes.hasPendingInteraction
       );
@@ -473,6 +475,19 @@ describe('MASClient', () => {
       expect(
         pendingChunk!.additionalAttributes.widgets![0].interaction
       ).toMatchObject({ interactionId: 'int-1', status: 'pending' });
+
+      // The stream ended (stream_end) without the interaction ever being
+      // resolved, and getChatState reports the session COMPLETED. The final
+      // chunk/response must not keep claiming a reply is still expected —
+      // that turn is over and can no longer accept one — even though the
+      // widget itself still (truthfully) shows status: 'pending'.
+      const finalChunk = chunks[chunks.length - 1];
+      expect(finalChunk.additionalAttributes.status).toBe('COMPLETED');
+      expect(finalChunk.additionalAttributes.hasPendingInteraction).toBe(false);
+      expect(
+        finalChunk.additionalAttributes.widgets![0].interaction
+      ).toMatchObject({ interactionId: 'int-1', status: 'pending' });
+      expect(result.additionalAttributes?.hasPendingInteraction).toBe(false);
     });
 
     it('keeps the widget chunk answer as "Thinking..." even after prior llm_token text', async () => {
@@ -575,6 +590,71 @@ describe('MASClient', () => {
 
       expect(result.answer).toBe('Hello');
       expect(result.additionalAttributes?.widgets).toBeUndefined();
+    });
+
+    it('clears hasPendingInteraction on the error chunk when the stream fails while an interaction is pending', async () => {
+      mockFetch
+        .mockResolvedValueOnce({
+          ok: true,
+          json: () => Promise.resolve({ sessionId: 'session-abc-123' }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          body: ndjsonStream(
+            {
+              type: 'interaction.requested',
+              event_id: 'evt-2',
+              execution_id: 'exec-1',
+              invocation_id: 'inv-1',
+              node_uid: 'node-1',
+              payload: {
+                type: 'widget',
+                widgetId: 'w2',
+                widget: 'multiple-choice',
+                schemaVersion: '1',
+                revision: 1,
+                input: { title: 'Pick one' },
+              },
+              interaction: {
+                interaction_id: 'int-1',
+                revision: 1,
+                status: 'pending',
+                request: {
+                  key: 'choice',
+                  prompt: 'Pick one',
+                  answer_schema: {},
+                  timeout_seconds: null,
+                },
+                expires_at: null,
+                answer: null,
+              },
+            },
+            {
+              type: 'stream_error',
+              node: 'n1',
+              display_name: 'Alpha',
+              error: 'Agent exploded',
+            }
+          ),
+        })
+        .mockResolvedValueOnce(completedChatState(''));
+
+      const chunks: IStreamChunk<MASAdditionalAttributes>[] = [];
+      await client.sendMessage('session-abc-123', 'Hi', {
+        stream: true,
+        handleChunk: (c) => chunks.push(c),
+      });
+
+      const errorChunk = chunks.find(
+        (c) => c.additionalAttributes?.status === 'FAILED'
+      );
+      expect(errorChunk).toBeDefined();
+      expect(errorChunk!.additionalAttributes.hasPendingInteraction).toBe(
+        false
+      );
+      expect(
+        errorChunk!.additionalAttributes.widgets![0].interaction
+      ).toMatchObject({ interactionId: 'int-1', status: 'pending' });
     });
 
     it('does not populate widgets for a turn with no widget packets', async () => {
