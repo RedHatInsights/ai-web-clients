@@ -7,8 +7,16 @@ import {
   ActiveAgent,
   MASAdditionalAttributes,
   SessionChatResponse,
+  SessionStatus,
 } from './types';
 import { StreamEvent, isEmpty } from './streaming-types';
+import { isWidgetStreamEvent } from './widget-types';
+import {
+  WidgetStore,
+  applySessionInteractionEvent,
+  createWidgetStore,
+  extractWidgetInstances,
+} from './widget-store';
 
 /**
  * NDJSON streaming handler for MAS session.subscribe endpoint.
@@ -17,9 +25,16 @@ import { StreamEvent, isEmpty } from './streaming-types';
  * newline-delimited JSON events, accumulating llm_token chunks into the answer.
  * On stream_end, fetches the final chat state via getChatState callback.
  */
+const TERMINAL_SESSION_STATUSES: ReadonlySet<SessionStatus> = new Set([
+  'COMPLETED',
+  'FAILED',
+  'CANCELLED',
+]);
+
 export class DefaultStreamingHandler {
   private messageBuffer = '';
   private agentMap = new Map<string, ActiveAgent>();
+  private widgetStore: WidgetStore = createWidgetStore();
   private streamPromise: Promise<IMessageResponse<MASAdditionalAttributes>>;
 
   constructor(
@@ -43,6 +58,39 @@ export class DefaultStreamingHandler {
       name: event.display_name,
       status,
     });
+  }
+
+  /**
+   * Widget-related fields to merge into every emitted chunk's
+   * `additionalAttributes`, once any widget/interaction event has arrived on
+   * this turn's stream. Omitted entirely (not an empty array) for ordinary
+   * turns that never touch a widget, so existing consumers see no change.
+   *
+   * `sessionStatus`, when known (the `stream_error` chunk and the final
+   * chunk after `getChatState` both know it), forces `hasPendingInteraction`
+   * to `false` once the session has reached a terminal status. If the
+   * stream ends (or errors) before a pending interaction's resolution ever
+   * arrives, the interaction can no longer be answered — the backend is
+   * done with this turn — so the flag must not keep telling a host to treat
+   * it as still awaiting a reply (e.g. leaving its composer disabled). The
+   * `widgets` array itself is left untouched: it still truthfully shows that
+   * particular interaction as `pending`, since it was never actually
+   * resolved — only the convenience boolean is overridden.
+   */
+  private widgetAttributes(
+    sessionStatus?: SessionStatus
+  ): Partial<MASAdditionalAttributes> {
+    if (this.widgetStore.size === 0) return {};
+    const widgets = extractWidgetInstances(this.widgetStore);
+    const isTerminal =
+      sessionStatus !== undefined &&
+      TERMINAL_SESSION_STATUSES.has(sessionStatus);
+    return {
+      widgets,
+      hasPendingInteraction:
+        !isTerminal &&
+        widgets.some((widget) => widget.interaction?.status === 'pending'),
+    };
   }
 
   private async processStream(): Promise<
@@ -71,14 +119,38 @@ export class DefaultStreamingHandler {
         for (const line of lines) {
           if (!line.trim()) continue;
 
-          let event: StreamEvent;
+          let parsed: unknown;
           try {
-            event = JSON.parse(line.trim());
+            parsed = JSON.parse(line.trim());
           } catch {
             continue;
           }
 
-          if (isEmpty(event)) continue;
+          if (isEmpty(parsed)) continue;
+
+          // Widget/interaction packets ('widget.upserted', 'interaction.requested',
+          // 'interaction.updated') use a distinct envelope from the text/progress
+          // StreamEvent union below — route them into the widget store and
+          // surface the change immediately, without pausing the text stream
+          // (the agent may still emit llm_token events after an interaction is
+          // requested; it only actually pauses once the backend decides to).
+          if (isWidgetStreamEvent(parsed)) {
+            if (applySessionInteractionEvent(this.widgetStore, parsed)) {
+              const widgetChunk: IStreamChunk<MASAdditionalAttributes> = {
+                messageId: this.messageId,
+                answer: 'Thinking...',
+                conversationId: this.sessionId,
+                additionalAttributes: {
+                  activeAgents: this.activeAgents(),
+                  ...this.widgetAttributes(),
+                },
+              };
+              this.handleChunk(widgetChunk);
+            }
+            continue;
+          }
+
+          const event = parsed as StreamEvent;
 
           switch (event.type) {
             case 'heartbeat':
@@ -96,7 +168,10 @@ export class DefaultStreamingHandler {
                   messageId: this.messageId,
                   answer: 'Thinking...',
                   conversationId: this.sessionId,
-                  additionalAttributes: { activeAgents: this.activeAgents() },
+                  additionalAttributes: {
+                    activeAgents: this.activeAgents(),
+                    ...this.widgetAttributes(),
+                  },
                 };
                 this.handleChunk(chunk);
               }
@@ -130,6 +205,7 @@ export class DefaultStreamingHandler {
                   status: 'FAILED',
                   status_message: event.error,
                   activeAgents: this.activeAgents(),
+                  ...this.widgetAttributes('FAILED'),
                 },
               };
               this.handleChunk(errorChunk);
@@ -154,16 +230,19 @@ export class DefaultStreamingHandler {
           this.messageBuffer = accumulatedAnswer;
         }
 
+        const finalAdditionalAttributes: MASAdditionalAttributes = {
+          output: chatState.output,
+          status: chatState.status,
+          status_message: chatState.status_message,
+          activeAgents: this.activeAgents(),
+          ...this.widgetAttributes(chatState.status),
+        };
+
         const finalChunk: IStreamChunk<MASAdditionalAttributes> = {
           messageId: this.messageId,
           answer: accumulatedAnswer,
           conversationId: this.sessionId,
-          additionalAttributes: {
-            output: chatState.output,
-            status: chatState.status,
-            status_message: chatState.status_message,
-            activeAgents: this.activeAgents(),
-          },
+          additionalAttributes: finalAdditionalAttributes,
         };
         this.handleChunk(finalChunk);
 
@@ -171,19 +250,14 @@ export class DefaultStreamingHandler {
           messageId: this.messageId,
           answer: accumulatedAnswer,
           conversationId: this.sessionId,
-          additionalAttributes: {
-            output: chatState.output,
-            status: chatState.status,
-            status_message: chatState.status_message,
-            activeAgents: this.activeAgents(),
-          },
+          additionalAttributes: finalAdditionalAttributes,
         };
       } catch (error) {
         return {
           messageId: this.messageId,
           answer: accumulatedAnswer || this.messageBuffer,
           conversationId: this.sessionId,
-          additionalAttributes: {},
+          additionalAttributes: this.widgetAttributes(),
         };
       }
     } catch (error) {

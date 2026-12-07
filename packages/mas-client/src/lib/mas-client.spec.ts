@@ -361,6 +361,410 @@ describe('MASClient', () => {
   });
 
   // -------------------------------------------------------------------------
+  // sendMessage (streaming) — widgets / HITL interactions
+  // -------------------------------------------------------------------------
+
+  describe('sendMessage (streaming) — widgets', () => {
+    it('surfaces a display-only widget.upserted event in additionalAttributes.widgets', async () => {
+      mockFetch
+        .mockResolvedValueOnce({
+          ok: true,
+          json: () => Promise.resolve({ sessionId: 'session-abc-123' }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          body: ndjsonStream(
+            {
+              type: 'widget.upserted',
+              event_id: 'evt-1',
+              execution_id: 'exec-1',
+              invocation_id: 'inv-1',
+              node_uid: 'node-1',
+              payload: {
+                type: 'widget',
+                widgetId: 'w1',
+                widget: 'alert',
+                schemaVersion: '1',
+                revision: 1,
+                input: { message: 'hello' },
+              },
+              interaction: null,
+            },
+            { type: 'stream_end' }
+          ),
+        })
+        .mockResolvedValueOnce(completedChatState('Done'));
+
+      const chunks: IStreamChunk<MASAdditionalAttributes>[] = [];
+      const result = await client.sendMessage('session-abc-123', 'Hi', {
+        stream: true,
+        handleChunk: (c) => chunks.push(c),
+      });
+
+      const widgetChunk = chunks.find(
+        (c) => (c.additionalAttributes.widgets?.length ?? 0) > 0
+      );
+      expect(widgetChunk).toBeDefined();
+      expect(widgetChunk!.additionalAttributes.widgets![0]).toMatchObject({
+        widgetId: 'w1',
+        executionId: 'exec-1',
+        invocationId: 'inv-1',
+        revision: 1,
+        envelope: { widget: 'alert', input: { message: 'hello' } },
+      });
+      expect(widgetChunk!.additionalAttributes.hasPendingInteraction).toBe(
+        false
+      );
+      expect(result.additionalAttributes?.widgets).toHaveLength(1);
+    });
+
+    it('marks hasPendingInteraction true while an interaction.requested event is pending', async () => {
+      mockFetch
+        .mockResolvedValueOnce({
+          ok: true,
+          json: () => Promise.resolve({ sessionId: 'session-abc-123' }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          body: ndjsonStream(
+            {
+              type: 'interaction.requested',
+              event_id: 'evt-2',
+              execution_id: 'exec-1',
+              invocation_id: 'inv-1',
+              node_uid: 'node-1',
+              payload: {
+                type: 'widget',
+                widgetId: 'w2',
+                widget: 'multiple-choice',
+                schemaVersion: '1',
+                revision: 1,
+                input: { title: 'Pick one' },
+              },
+              interaction: {
+                interaction_id: 'int-1',
+                revision: 1,
+                status: 'pending',
+                request: {
+                  key: 'choice',
+                  prompt: 'Pick one',
+                  answer_schema: {},
+                  timeout_seconds: null,
+                },
+                expires_at: null,
+                answer: null,
+              },
+            },
+            { type: 'stream_end' }
+          ),
+        })
+        .mockResolvedValueOnce(completedChatState(''));
+
+      const chunks: IStreamChunk<MASAdditionalAttributes>[] = [];
+      const result = await client.sendMessage('session-abc-123', 'Hi', {
+        stream: true,
+        handleChunk: (c) => chunks.push(c),
+      });
+
+      // The intermediate chunk, emitted while the stream is still live,
+      // correctly reports the interaction as pending.
+      const pendingChunk = chunks.find(
+        (c) => c.additionalAttributes.hasPendingInteraction
+      );
+      expect(pendingChunk).toBeDefined();
+      expect(
+        pendingChunk!.additionalAttributes.widgets![0].interaction
+      ).toMatchObject({ interactionId: 'int-1', status: 'pending' });
+
+      // The stream ended (stream_end) without the interaction ever being
+      // resolved, and getChatState reports the session COMPLETED. The final
+      // chunk/response must not keep claiming a reply is still expected —
+      // that turn is over and can no longer accept one — even though the
+      // widget itself still (truthfully) shows status: 'pending'.
+      const finalChunk = chunks[chunks.length - 1];
+      expect(finalChunk.additionalAttributes.status).toBe('COMPLETED');
+      expect(finalChunk.additionalAttributes.hasPendingInteraction).toBe(false);
+      expect(
+        finalChunk.additionalAttributes.widgets![0].interaction
+      ).toMatchObject({ interactionId: 'int-1', status: 'pending' });
+      expect(result.additionalAttributes?.hasPendingInteraction).toBe(false);
+    });
+
+    it('keeps the widget chunk answer as "Thinking..." even after prior llm_token text', async () => {
+      // A widget packet arriving mid-turn must follow the same
+      // pre-completion answer policy as llm_token chunks: hide the
+      // accumulated agent text until the turn completes. Only
+      // additionalAttributes should expose the widget early.
+      mockFetch
+        .mockResolvedValueOnce({
+          ok: true,
+          json: () => Promise.resolve({ sessionId: 'session-abc-123' }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          body: ndjsonStream(
+            {
+              type: 'llm_token',
+              node: 'n1',
+              display_name: 'Alpha',
+              chunk: 'Partial agent reasoning',
+            },
+            {
+              type: 'widget.upserted',
+              event_id: 'evt-1',
+              execution_id: 'exec-1',
+              invocation_id: 'inv-1',
+              node_uid: 'node-1',
+              payload: {
+                type: 'widget',
+                widgetId: 'w1',
+                widget: 'alert',
+                schemaVersion: '1',
+                revision: 1,
+                input: {},
+              },
+              interaction: null,
+            },
+            { type: 'stream_end' }
+          ),
+        })
+        .mockResolvedValueOnce(completedChatState('Final answer'));
+
+      const chunks: IStreamChunk<MASAdditionalAttributes>[] = [];
+      await client.sendMessage('session-abc-123', 'Hi', {
+        stream: true,
+        handleChunk: (c) => chunks.push(c),
+      });
+
+      const widgetChunk = chunks.find(
+        (c) => (c.additionalAttributes.widgets?.length ?? 0) > 0
+      );
+      expect(widgetChunk).toBeDefined();
+      expect(widgetChunk!.answer).toBe('Thinking...');
+      expect(widgetChunk!.answer).not.toContain('Partial agent reasoning');
+    });
+
+    it('skips a malformed widget packet and keeps processing the rest of the stream', async () => {
+      // A widget.upserted packet missing `revision` (or with a non-string
+      // widgetId) must not crash stream processing — it should be silently
+      // dropped so subsequent valid events (and the final answer) still come
+      // through, rather than rejecting the whole sendMessage() call.
+      mockFetch
+        .mockResolvedValueOnce({
+          ok: true,
+          json: () => Promise.resolve({ sessionId: 'session-abc-123' }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          body: ndjsonStream(
+            {
+              type: 'widget.upserted',
+              event_id: 'evt-1',
+              execution_id: 'exec-1',
+              invocation_id: 'inv-1',
+              node_uid: 'node-1',
+              payload: {
+                type: 'widget',
+                widgetId: 'w1',
+                widget: 'alert',
+                schemaVersion: '1',
+                // revision deliberately missing/malformed
+                input: {},
+              },
+              interaction: null,
+            },
+            {
+              type: 'llm_token',
+              node: 'n1',
+              display_name: 'Alpha',
+              chunk: 'Hello',
+            },
+            { type: 'stream_end' }
+          ),
+        })
+        .mockResolvedValueOnce(completedChatState('Hello'));
+
+      const result = await client.sendMessage('session-abc-123', 'Hi', {
+        stream: true,
+      });
+
+      expect(result.answer).toBe('Hello');
+      expect(result.additionalAttributes?.widgets).toBeUndefined();
+    });
+
+    it('clears hasPendingInteraction on the error chunk when the stream fails while an interaction is pending', async () => {
+      mockFetch
+        .mockResolvedValueOnce({
+          ok: true,
+          json: () => Promise.resolve({ sessionId: 'session-abc-123' }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          body: ndjsonStream(
+            {
+              type: 'interaction.requested',
+              event_id: 'evt-2',
+              execution_id: 'exec-1',
+              invocation_id: 'inv-1',
+              node_uid: 'node-1',
+              payload: {
+                type: 'widget',
+                widgetId: 'w2',
+                widget: 'multiple-choice',
+                schemaVersion: '1',
+                revision: 1,
+                input: { title: 'Pick one' },
+              },
+              interaction: {
+                interaction_id: 'int-1',
+                revision: 1,
+                status: 'pending',
+                request: {
+                  key: 'choice',
+                  prompt: 'Pick one',
+                  answer_schema: {},
+                  timeout_seconds: null,
+                },
+                expires_at: null,
+                answer: null,
+              },
+            },
+            {
+              type: 'stream_error',
+              node: 'n1',
+              display_name: 'Alpha',
+              error: 'Agent exploded',
+            }
+          ),
+        })
+        .mockResolvedValueOnce(completedChatState(''));
+
+      const chunks: IStreamChunk<MASAdditionalAttributes>[] = [];
+      await client.sendMessage('session-abc-123', 'Hi', {
+        stream: true,
+        handleChunk: (c) => chunks.push(c),
+      });
+
+      const errorChunk = chunks.find(
+        (c) => c.additionalAttributes?.status === 'FAILED'
+      );
+      expect(errorChunk).toBeDefined();
+      expect(errorChunk!.additionalAttributes.hasPendingInteraction).toBe(
+        false
+      );
+      expect(
+        errorChunk!.additionalAttributes.widgets![0].interaction
+      ).toMatchObject({ interactionId: 'int-1', status: 'pending' });
+    });
+
+    it('does not populate widgets for a turn with no widget packets', async () => {
+      mockFetch
+        .mockResolvedValueOnce({
+          ok: true,
+          json: () => Promise.resolve({ sessionId: 'session-abc-123' }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          body: ndjsonStream({ type: 'stream_end' }),
+        })
+        .mockResolvedValueOnce(completedChatState('Done'));
+
+      const result = await client.sendMessage('session-abc-123', 'Hi', {
+        stream: true,
+      });
+
+      expect(result.additionalAttributes?.widgets).toBeUndefined();
+      expect(
+        result.additionalAttributes?.hasPendingInteraction
+      ).toBeUndefined();
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // getSessionInteractions
+  // -------------------------------------------------------------------------
+
+  describe('getSessionInteractions', () => {
+    it('fetches session interactions by sessionId', async () => {
+      mockFetch.mockResolvedValue({
+        ok: true,
+        json: () => Promise.resolve([]),
+      });
+
+      const result = await client.getSessionInteractions('session-abc-123');
+      expect(result).toEqual([]);
+      expect(mockFetch).toHaveBeenCalledWith(
+        'http://localhost:8002/api/sessions/session.interactions?sessionId=session-abc-123',
+        expect.objectContaining({ method: 'GET' })
+      );
+    });
+
+    it('includes executionId when provided', async () => {
+      mockFetch.mockResolvedValue({
+        ok: true,
+        json: () => Promise.resolve([]),
+      });
+
+      await client.getSessionInteractions('session-abc-123', 'exec-1');
+      expect(mockFetch).toHaveBeenCalledWith(
+        'http://localhost:8002/api/sessions/session.interactions?sessionId=session-abc-123&executionId=exec-1',
+        expect.objectContaining({ method: 'GET' })
+      );
+    });
+
+    it('returns an empty array when the backend responds with a non-array', async () => {
+      mockFetch.mockResolvedValue({
+        ok: true,
+        json: () => Promise.resolve(null),
+      });
+
+      const result = await client.getSessionInteractions('session-abc-123');
+      expect(result).toEqual([]);
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // replyToInteraction
+  // -------------------------------------------------------------------------
+
+  describe('replyToInteraction', () => {
+    it('posts the reply and returns the backend confirmation', async () => {
+      mockFetch.mockResolvedValue({
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            interaction_id: 'int-1',
+            status: 'answered',
+            revision: 2,
+          }),
+      });
+
+      const result = await client.replyToInteraction({
+        sessionId: 'session-abc-123',
+        executionId: 'exec-1',
+        interactionId: 'int-1',
+        revision: 1,
+        answer: { selected: 'OpenShift Container Platform' },
+      });
+
+      expect(result.status).toBe('answered');
+      expect(mockFetch).toHaveBeenCalledWith(
+        'http://localhost:8002/api/sessions/session.interaction.reply',
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({
+            sessionId: 'session-abc-123',
+            executionId: 'exec-1',
+            interactionId: 'int-1',
+            revision: 1,
+            answer: { selected: 'OpenShift Container Platform' },
+          }),
+        })
+      );
+    });
+  });
+
+  // -------------------------------------------------------------------------
   // getChatState
   // -------------------------------------------------------------------------
 
@@ -472,6 +876,34 @@ describe('MASClient', () => {
 
       const result = await client.getConversationHistory('session-abc-123');
       expect(result).toBeNull();
+    });
+
+    it('derives message_id from metadata.execution_id, shared across a turn', async () => {
+      mockFetch.mockResolvedValue({
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            messages: [
+              {
+                role: 'user',
+                content: 'Hi',
+                metadata: { execution_id: 'exec-1' },
+              },
+              {
+                role: 'assistant',
+                content: 'Hello',
+                metadata: { execution_id: 'exec-1' },
+              },
+            ],
+            output: 'Hello',
+            status: 'COMPLETED',
+          }),
+      });
+
+      const result = await client.getConversationHistory('session-abc-123');
+      expect(result).not.toBeNull();
+      expect(result![0].message_id).toBe('exec-1');
+      expect(result![1].message_id).toBe('exec-1');
     });
   });
 
