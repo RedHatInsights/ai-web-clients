@@ -243,7 +243,7 @@ export class MASClient implements IAIClient<MASAdditionalAttributes> {
     return chatState.messages.map((msg) => ({
       answer: msg.role === 'assistant' ? msg.content : '',
       input: msg.role === 'user' ? msg.content : '',
-      message_id: crypto.randomUUID(),
+      message_id: msg.metadata?.['execution_id'] as string,
       conversationId,
       date: new Date(),
       additionalAttributes: {

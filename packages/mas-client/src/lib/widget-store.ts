@@ -291,21 +291,29 @@ export function applyWidgetInstance(
  * Returns widget instances from the store, optionally scoped to one
  * execution.
  *
- * Omit `executionId` only when the store is known to hold a single
- * execution's worth of widgets (e.g. a store scoped to one `sendMessage`
- * call). For a store spanning several executions, pass `executionId` so
- * widgets from one turn don't leak onto another — per the backend's
- * turn-mapping contract (a message's `execution_id` == event's
+ * Omit `executionId` (leave it `undefined`) only when the store is known to
+ * hold a single execution's worth of widgets (e.g. a store scoped to one
+ * `sendMessage` call). For a store spanning several executions, pass
+ * `executionId` so widgets from one turn don't leak onto another — per the
+ * backend's turn-mapping contract (a message's `execution_id` == event's
  * `execution_id` means "same conversation turn").
+ *
+ * Omitted and empty-string are deliberately NOT the same thing: omitting the
+ * argument means "I don't need scoping, give me everything," while passing
+ * `''` means "scope to this (unknown/missing) execution ID" — since no
+ * stored instance ever has an empty `executionId` (validated upstream in
+ * `upsertStoreEntry`), that correctly returns `[]` rather than silently
+ * falling back to every widget in the store. Checking `executionId ===
+ * undefined` (not a truthiness check) is what keeps those two cases apart.
  */
 export function extractWidgetInstances(
   store: WidgetStore,
   executionId?: string
 ): StoredWidgetInstance[] {
   const all = Array.from(store.values());
-  return executionId
-    ? all.filter((instance) => instance.executionId === executionId)
-    : all;
+  return executionId === undefined
+    ? all
+    : all.filter((instance) => instance.executionId === executionId);
 }
 
 /**

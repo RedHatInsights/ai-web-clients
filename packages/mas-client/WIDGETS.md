@@ -210,9 +210,21 @@ import {
 } from '@redhat-cloud-services/mas-client';
 
 const store = createWidgetStore();
-const events = await client.getSessionInteractions(sessionId, executionId);
-applySessionInteractionEvents(store, events);
-const widgets = extractWidgetInstances(store, executionId);
+
+// Guard BEFORE calling getSessionInteractions: omitting `executionId`
+// fetches the session's CURRENT run, not "no run in particular" — the wrong
+// scope for a specific historical reply whose own execution ID isn't known.
+// Skip that reply's widgets rather than fetch (and misattribute) the
+// current run's.
+if (executionId) {
+  const events = await client.getSessionInteractions(sessionId, executionId);
+  applySessionInteractionEvents(store, events);
+}
+
+// Same reasoning applies to extractWidgetInstances: omitting its
+// `executionId` returns every widget in the store, while passing `''`
+// correctly returns `[]` — neither is a substitute for checking first.
+const widgets = executionId ? extractWidgetInstances(store, executionId) : [];
 ```
 
 ### Merging live widgets into that same shared store

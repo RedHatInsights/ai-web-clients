@@ -877,6 +877,34 @@ describe('MASClient', () => {
       const result = await client.getConversationHistory('session-abc-123');
       expect(result).toBeNull();
     });
+
+    it('derives message_id from metadata.execution_id, shared across a turn', async () => {
+      mockFetch.mockResolvedValue({
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            messages: [
+              {
+                role: 'user',
+                content: 'Hi',
+                metadata: { execution_id: 'exec-1' },
+              },
+              {
+                role: 'assistant',
+                content: 'Hello',
+                metadata: { execution_id: 'exec-1' },
+              },
+            ],
+            output: 'Hello',
+            status: 'COMPLETED',
+          }),
+      });
+
+      const result = await client.getConversationHistory('session-abc-123');
+      expect(result).not.toBeNull();
+      expect(result![0].message_id).toBe('exec-1');
+      expect(result![1].message_id).toBe('exec-1');
+    });
   });
 
   // -------------------------------------------------------------------------

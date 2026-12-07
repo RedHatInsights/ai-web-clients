@@ -408,6 +408,46 @@ describe('widget-store', () => {
     });
   });
 
+  describe('extractWidgetInstances', () => {
+    function twoTurnStore() {
+      const store = createWidgetStore();
+      applySessionInteractionEvents(store, [
+        widgetUpserted({ execution_id: 'exec-1' }),
+        widgetUpserted({
+          execution_id: 'exec-2',
+          payload: {
+            type: 'widget',
+            widgetId: 'w3',
+            widget: 'status',
+            schemaVersion: '1',
+            revision: 1,
+            input: {},
+          },
+        }),
+      ]);
+      return store;
+    }
+
+    it('returns every widget across both turns when executionId is omitted', () => {
+      const store = twoTurnStore();
+      expect(extractWidgetInstances(store)).toHaveLength(2);
+    });
+
+    it('scopes to exactly one turn when executionId is given', () => {
+      const store = twoTurnStore();
+      expect(extractWidgetInstances(store, 'exec-1')[0].widgetId).toBe('w1');
+      expect(extractWidgetInstances(store, 'exec-2')[0].widgetId).toBe('w3');
+    });
+
+    it('returns [] for an explicitly empty executionId, not every widget', () => {
+      // Omitted (undefined) and '' are NOT interchangeable: omitting the
+      // argument means "no scoping needed"; passing '' means "scope to this
+      // (unknown) execution ID," which no stored instance ever has.
+      const store = twoTurnStore();
+      expect(extractWidgetInstances(store, '')).toEqual([]);
+    });
+  });
+
   describe('applyWidgetInstance', () => {
     it('inserts a live snapshot into a separate store', () => {
       const liveStore = createWidgetStore();
