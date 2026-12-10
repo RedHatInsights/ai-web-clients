@@ -35,6 +35,7 @@ export class DefaultStreamingHandler {
   private messageBuffer = '';
   private agentMap = new Map<string, ActiveAgent>();
   private widgetStore: WidgetStore = createWidgetStore();
+  private statusMessages: string[] = [];
   private streamPromise: Promise<IMessageResponse<MASAdditionalAttributes>>;
 
   constructor(
@@ -93,6 +94,17 @@ export class DefaultStreamingHandler {
     };
   }
 
+  /**
+   * `statusMessages` to merge into every emitted chunk's
+   * `additionalAttributes`, once any `status` event has arrived on this
+   * turn's stream. Omitted entirely (not an empty array) for ordinary turns
+   * that never receive one, matching `widgetAttributes()`'s convention.
+   */
+  private statusAttributes(): Partial<MASAdditionalAttributes> {
+    if (this.statusMessages.length === 0) return {};
+    return { statusMessages: [...this.statusMessages] };
+  }
+
   private async processStream(): Promise<
     IMessageResponse<MASAdditionalAttributes>
   > {
@@ -143,6 +155,7 @@ export class DefaultStreamingHandler {
                 additionalAttributes: {
                   activeAgents: this.activeAgents(),
                   ...this.widgetAttributes(),
+                  ...this.statusAttributes(),
                 },
               };
               this.handleChunk(widgetChunk);
@@ -154,6 +167,25 @@ export class DefaultStreamingHandler {
 
           switch (event.type) {
             case 'heartbeat':
+              break;
+
+            case 'status':
+              this.trackAgent(event, 'running');
+              if (event.message) {
+                this.statusMessages.push(event.message);
+
+                const statusChunk: IStreamChunk<MASAdditionalAttributes> = {
+                  messageId: this.messageId,
+                  answer: 'Thinking...',
+                  conversationId: this.sessionId,
+                  additionalAttributes: {
+                    activeAgents: this.activeAgents(),
+                    ...this.widgetAttributes(),
+                    ...this.statusAttributes(),
+                  },
+                };
+                this.handleChunk(statusChunk);
+              }
               break;
 
             case 'llm_token':
@@ -171,6 +203,7 @@ export class DefaultStreamingHandler {
                   additionalAttributes: {
                     activeAgents: this.activeAgents(),
                     ...this.widgetAttributes(),
+                    ...this.statusAttributes(),
                   },
                 };
                 this.handleChunk(chunk);
@@ -206,6 +239,7 @@ export class DefaultStreamingHandler {
                   status_message: event.error,
                   activeAgents: this.activeAgents(),
                   ...this.widgetAttributes('FAILED'),
+                  ...this.statusAttributes(),
                 },
               };
               this.handleChunk(errorChunk);
@@ -236,6 +270,7 @@ export class DefaultStreamingHandler {
           status_message: chatState.status_message,
           activeAgents: this.activeAgents(),
           ...this.widgetAttributes(chatState.status),
+          ...this.statusAttributes(),
         };
 
         const finalChunk: IStreamChunk<MASAdditionalAttributes> = {
@@ -257,7 +292,10 @@ export class DefaultStreamingHandler {
           messageId: this.messageId,
           answer: accumulatedAnswer || this.messageBuffer,
           conversationId: this.sessionId,
-          additionalAttributes: this.widgetAttributes(),
+          additionalAttributes: {
+            ...this.widgetAttributes(),
+            ...this.statusAttributes(),
+          },
         };
       }
     } catch (error) {

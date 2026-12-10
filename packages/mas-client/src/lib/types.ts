@@ -140,4 +140,14 @@ export type MASAdditionalAttributes = {
    * `widgets` just to know whether to block further input.
    */
   hasPendingInteraction?: boolean;
+  /**
+   * Human-readable progress narration collected from `status` events on the
+   * stream for this turn, oldest first (e.g. "Understanding your
+   * request...", "Checking latest RHEL 9 CVEs..."). Meant to back a
+   * "Thinking" toggle in a host UI showing what happened behind the scenes
+   * while the agent worked — not part of the final answer. Populated as
+   * soon as the first `status` event arrives and grows across the turn;
+   * omitted entirely for turns that never emit one.
+   */
+  statusMessages?: string[];
 };
