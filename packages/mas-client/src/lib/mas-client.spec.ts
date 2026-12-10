@@ -280,6 +280,88 @@ describe('MASClient', () => {
       ]);
     });
 
+    it('collects status messages in order into statusMessages', async () => {
+      mockFetch
+        .mockResolvedValueOnce({
+          ok: true,
+          json: () => Promise.resolve({ sessionId: 'session-abc-123' }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          body: ndjsonStream(
+            {
+              type: 'status',
+              node: 'Orchestrator Agent-f283f0224afc4895a2970b0baaaf971f-3',
+              display_name: 'Orchestrator Agent',
+              execution_id: 'session-abc-123',
+              message: 'Understanding your request...',
+            },
+            {
+              type: 'status',
+              node: 'Orchestrator Agent-f283f0224afc4895a2970b0baaaf971f-3',
+              display_name: 'Orchestrator Agent',
+              execution_id: 'session-abc-123',
+              message:
+                'Checking latest RHEL 9 CVEs and support ticket instructions...',
+            },
+            { type: 'stream_end' }
+          ),
+        })
+        .mockResolvedValueOnce(completedChatState('Done'));
+
+      const chunks: IStreamChunk<MASAdditionalAttributes>[] = [];
+      const result = await client.sendMessage('session-abc-123', 'Hi', {
+        stream: true,
+        handleChunk: (c) => chunks.push(c),
+      });
+
+      expect(chunks[0].additionalAttributes.statusMessages).toEqual([
+        'Understanding your request...',
+      ]);
+      expect(chunks[1].additionalAttributes.statusMessages).toEqual([
+        'Understanding your request...',
+        'Checking latest RHEL 9 CVEs and support ticket instructions...',
+      ]);
+      expect(result.additionalAttributes?.statusMessages).toEqual([
+        'Understanding your request...',
+        'Checking latest RHEL 9 CVEs and support ticket instructions...',
+      ]);
+      expect(result.additionalAttributes?.activeAgents).toEqual([
+        {
+          nodeId: 'Orchestrator Agent-f283f0224afc4895a2970b0baaaf971f-3',
+          name: 'Orchestrator Agent',
+          status: 'running',
+        },
+      ]);
+    });
+
+    it('omits statusMessages entirely for turns with no status events', async () => {
+      mockFetch
+        .mockResolvedValueOnce({
+          ok: true,
+          json: () => Promise.resolve({ sessionId: 'session-abc-123' }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          body: ndjsonStream(
+            {
+              type: 'llm_token',
+              node: 'n1',
+              display_name: 'Alpha',
+              chunk: 'Hi',
+            },
+            { type: 'stream_end' }
+          ),
+        })
+        .mockResolvedValueOnce(completedChatState('Hi'));
+
+      const result = await client.sendMessage('session-abc-123', 'Hi', {
+        stream: true,
+      });
+
+      expect(result.additionalAttributes?.statusMessages).toBeUndefined();
+    });
+
     it('emits an error chunk with status FAILED on stream_error', async () => {
       mockFetch
         .mockResolvedValueOnce({

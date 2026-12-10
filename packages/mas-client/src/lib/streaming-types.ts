@@ -10,12 +10,14 @@ export type StreamEventType =
   | 'llm_token'
   | 'tool_calling'
   | 'tool_result'
-  | 'workplan_snapshot';
+  | 'workplan_snapshot'
+  | 'status';
 
 export interface StreamEvent {
   type: StreamEventType;
   node?: string;
   display_name?: string;
+  execution_id?: string;
   chunk?: string;
   state?: {
     user_prompt?: string;
@@ -30,6 +32,10 @@ export interface StreamEvent {
   tool_args?: Record<string, unknown>;
   tool_description?: string;
   reasoning?: string;
+  // `status` fields — human-readable progress narration surfaced by an agent
+  // node while it works (e.g. "Checking latest RHEL 9 CVEs..."), meant to
+  // back a "Thinking" toggle in a host UI rather than the final answer.
+  message?: string;
 }
 
 export const isEmpty = (value: unknown): boolean => {
