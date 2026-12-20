@@ -960,7 +960,7 @@ describe('MASClient', () => {
       expect(result).toBeNull();
     });
 
-    it('derives message_id from metadata.execution_id, shared across a turn', async () => {
+    it('pairs a user turn with its assistant reply into a single exchange entry', async () => {
       mockFetch.mockResolvedValue({
         ok: true,
         json: () =>
@@ -984,8 +984,119 @@ describe('MASClient', () => {
 
       const result = await client.getConversationHistory('session-abc-123');
       expect(result).not.toBeNull();
-      expect(result![0].message_id).toBe('exec-1');
-      expect(result![1].message_id).toBe('exec-1');
+      expect(result).toHaveLength(1);
+      expect(result![0]).toMatchObject({
+        input: 'Hi',
+        answer: 'Hello',
+        message_id: 'exec-1',
+      });
+    });
+
+    it('pairs multiple exchanges without emitting blank entries', async () => {
+      mockFetch.mockResolvedValue({
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            messages: [
+              {
+                role: 'user',
+                content: 'Hi',
+                metadata: { execution_id: 'exec-1' },
+              },
+              {
+                role: 'assistant',
+                content: 'Hello',
+                metadata: { execution_id: 'exec-1' },
+              },
+              {
+                role: 'user',
+                content: 'I want to create a case',
+                metadata: { execution_id: 'exec-2' },
+              },
+              {
+                role: 'assistant',
+                content: 'Sure, what issue are you seeing?',
+                metadata: { execution_id: 'exec-2' },
+              },
+            ],
+            output: 'Sure, what issue are you seeing?',
+            status: 'COMPLETED',
+          }),
+      });
+
+      const result = await client.getConversationHistory('session-abc-123');
+      expect(result).not.toBeNull();
+      expect(result).toHaveLength(2);
+      expect(
+        result!.every((entry) => entry.input !== '' && entry.answer !== '')
+      ).toBe(true);
+    });
+
+    it('keeps a trailing unanswered user turn as its own entry', async () => {
+      mockFetch.mockResolvedValue({
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            messages: [
+              {
+                role: 'user',
+                content: 'Hi',
+                metadata: { execution_id: 'exec-1' },
+              },
+              {
+                role: 'assistant',
+                content: 'Hello',
+                metadata: { execution_id: 'exec-1' },
+              },
+              {
+                role: 'user',
+                content: 'Still there?',
+                metadata: { execution_id: 'exec-2' },
+              },
+            ],
+            output: 'Hello',
+            status: 'RUNNING',
+          }),
+      });
+
+      const result = await client.getConversationHistory('session-abc-123');
+      expect(result).not.toBeNull();
+      expect(result).toHaveLength(2);
+      expect(result![1]).toMatchObject({
+        input: 'Still there?',
+        answer: '',
+        message_id: 'exec-2',
+      });
+    });
+
+    it('skips system/tool turns when pairing', async () => {
+      mockFetch.mockResolvedValue({
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            messages: [
+              { role: 'system', content: 'You are a helpful agent.' },
+              {
+                role: 'user',
+                content: 'Hi',
+                metadata: { execution_id: 'exec-1' },
+              },
+              { role: 'tool', content: '{"result": "ok"}' },
+              {
+                role: 'assistant',
+                content: 'Hello',
+                metadata: { execution_id: 'exec-1' },
+              },
+            ],
+            output: 'Hello',
+            status: 'COMPLETED',
+          }),
+      });
+
+      const result = await client.getConversationHistory('session-abc-123');
+      expect(result).not.toBeNull();
+      expect(result).toHaveLength(1);
+      expect(result![0]).toMatchObject({ input: 'Hi', answer: 'Hello' });
     });
   });
 
