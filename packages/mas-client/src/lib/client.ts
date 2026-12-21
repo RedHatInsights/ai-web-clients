@@ -182,11 +182,16 @@ export class MASClient implements IAIClient<MASAdditionalAttributes> {
         ? AbortSignal.any([options.signal, timeoutSignal])
         : timeoutSignal;
 
-      // When the stream is aborted (user cancel or timeout), tell the backend to stop.
-      // cancelSession must not reuse the already-aborted signal.
-      // addEventListener only fires on the abort transition — check upfront for pre-aborted signals.
+      // When the stream is aborted (user cancel or timeout), tell the backend to stop
+      // and remember the outcome so an abort can resolve gracefully below instead of
+      // rejecting and losing the in-progress message. cancelSession must not reuse
+      // the already-aborted signal. addEventListener only fires on the abort
+      // transition — check upfront for pre-aborted signals.
+      let cancelResult: Promise<CancelSessionResponse | void> | undefined;
       const onAbort = () => {
-        this.cancelSession(conversationId).catch(() => {});
+        cancelResult = this.cancelSession(conversationId).catch(
+          () => undefined
+        );
       };
       if (signal.aborted) {
         onAbort();
@@ -194,35 +199,47 @@ export class MASClient implements IAIClient<MASAdditionalAttributes> {
         signal.addEventListener('abort', onAbort, { once: true });
       }
 
-      const subscribeUrl = `${this.baseUrl}/api/sessions/session.subscribe?sessionId=${conversationId}`;
-      const response = await this.fetchFunction(subscribeUrl, {
-        method: 'GET',
-        headers: {
-          ...(options.headers as Record<string, string>),
-          Accept: 'application/x-ndjson',
-        },
-        signal,
-      });
-
-      if (!response.ok) {
-        return this.handleErrorResponse(response);
-      }
-
-      if (!response.body) {
-        throw new Error('Response body is null from subscribe endpoint');
-      }
-
       const messageId = crypto.randomUUID();
-      const handleChunk = options?.handleChunk || (() => {});
-      const handler = new DefaultStreamingHandler(
-        response,
-        conversationId,
-        messageId,
-        handleChunk,
-        this.getChatState.bind(this)
-      );
 
-      return await handler.getResult();
+      try {
+        const subscribeUrl = `${this.baseUrl}/api/sessions/session.subscribe?sessionId=${conversationId}`;
+        const response = await this.fetchFunction(subscribeUrl, {
+          method: 'GET',
+          headers: {
+            ...(options.headers as Record<string, string>),
+            Accept: 'application/x-ndjson',
+          },
+          signal,
+        });
+
+        if (!response.ok) {
+          return this.handleErrorResponse(response);
+        }
+
+        if (!response.body) {
+          throw new Error('Response body is null from subscribe endpoint');
+        }
+
+        const handleChunk = options?.handleChunk || (() => {});
+        const handler = new DefaultStreamingHandler(
+          response,
+          conversationId,
+          messageId,
+          handleChunk,
+          this.getChatState.bind(this)
+        );
+
+        return await handler.getResult();
+      } catch (error) {
+        if (signal.aborted) {
+          return this.buildCancelledResponse(
+            conversationId,
+            messageId,
+            cancelResult
+          );
+        }
+        throw error;
+      }
     } else {
       throw new Error(
         'Non-streaming sendMessage is not supported in MASClient'
@@ -408,18 +425,24 @@ export class MASClient implements IAIClient<MASAdditionalAttributes> {
     );
   }
 
-  private async pollForCompletion(
+  /**
+   * Builds the final message after a user- or timeout-triggered abort, once
+   * the backend's session.cancel call (if any) has settled. session.cancel
+   * is responsible for ending the workflow gracefully on the backend — the
+   * client reports CANCELLED immediately rather than polling for backend
+   * confirmation.
+   */
+  private async buildCancelledResponse(
     sessionId: string,
-    intervalMs = 2000
-  ): Promise<SessionChatResponse> {
-    const terminalStatuses = ['COMPLETED', 'FAILED', 'CANCELLED'];
-
-    while (true) {
-      const chatState = await this.getChatState(sessionId);
-      if (terminalStatuses.includes(chatState.status)) {
-        return chatState;
-      }
-      await new Promise((resolve) => setTimeout(resolve, intervalMs));
-    }
+    messageId: string,
+    cancelResult?: Promise<CancelSessionResponse | void>
+  ): Promise<IMessageResponse<MASAdditionalAttributes>> {
+    await cancelResult;
+    return {
+      messageId,
+      answer: '',
+      conversationId: sessionId,
+      additionalAttributes: { status: 'CANCELLED' },
+    };
   }
 }
