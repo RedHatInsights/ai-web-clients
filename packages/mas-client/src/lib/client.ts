@@ -21,6 +21,7 @@ import {
   CancelSessionResponse,
   HealthCheckResponse,
   MASAdditionalAttributes,
+  ChatMessage,
 } from './types';
 import {
   InteractionReply,
@@ -240,10 +241,53 @@ export class MASClient implements IAIClient<MASAdditionalAttributes> {
       return null;
     }
 
-    return chatState.messages.map((msg) => ({
-      answer: msg.role === 'assistant' ? msg.content : '',
-      input: msg.role === 'user' ? msg.content : '',
-      message_id: msg.metadata?.['execution_id'] as string,
+    // The Astro conversation-history contract (shared with ARH) is one entry
+    // per Q&A exchange, carrying both `input` and `answer`. MAS's
+    // session.chat.get instead returns a flat list of individual role turns
+    // (one object per user message, one per assistant message), so adjacent
+    // user/assistant turns are paired here into a single exchange entry -
+    // otherwise each turn becomes its own half-empty entry and the shared
+    // state manager renders two bogus blank messages per real exchange.
+    const exchanges: { input: string; answer: string; messageId: string }[] =
+      [];
+    let pendingUser: ChatMessage | null = null;
+
+    const pushExchange = (input: string, answer: string, msg: ChatMessage) => {
+      exchanges.push({
+        input,
+        answer,
+        messageId: msg.metadata?.['execution_id'] as string,
+      });
+    };
+
+    for (const msg of chatState.messages) {
+      if (msg.role === 'user') {
+        // An unanswered user turn (e.g. the session was cancelled before a
+        // reply arrived) still needs its own entry.
+        if (pendingUser) {
+          pushExchange(pendingUser.content, '', pendingUser);
+        }
+        pendingUser = msg;
+      } else if (msg.role === 'assistant') {
+        pushExchange(pendingUser?.content ?? '', msg.content, msg);
+        pendingUser = null;
+      }
+      // 'system' / 'tool' turns aren't conversational Q&A content and are
+      // skipped - they don't map onto the input/answer contract.
+    }
+
+    if (pendingUser) {
+      pushExchange(pendingUser.content, '', pendingUser);
+    }
+
+    if (exchanges.length === 0) {
+      return null;
+    }
+
+    return exchanges.map((exchange) => ({
+      input: exchange.input,
+      answer: exchange.answer,
+      message_id: exchange.messageId,
       conversationId,
       date: new Date(),
       additionalAttributes: {
