@@ -147,7 +147,7 @@ app.post('/api/sessions/user.session.submit', (req, res) => {
   });
 
   // One demo widget per turn: shown live mid-stream (widget.upserted, same as today),
-  // then referenced by the final answer text via a <widget ref> tag 
+  // then referenced by the final answer text via a <widget ref> tag
   // exercising the full unmount-then-reformat path end to end.
   const executionId = `exec-${uuidv4().slice(0, 8)}`;
   const widgetInstanceId = uuidv4();
@@ -171,7 +171,9 @@ app.post('/api/sessions/user.session.submit', (req, res) => {
   widgetsByInstanceId.set(widgetInstanceId, widgetEvent);
 
   // Generate AI response and add it
-  const aiResponse = `${generateAIResponse(userPrompt)}\n\n<widget ref="${widgetInstanceId}" revision="1" />`;
+  const aiResponse = `${generateAIResponse(
+    userPrompt
+  )}\n\n<widget ref="${widgetInstanceId}" revision="1" />`;
   session.messages.push({
     role: 'assistant',
     content: aiResponse,
