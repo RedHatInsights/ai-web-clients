@@ -806,6 +806,99 @@ describe('MASClient', () => {
   });
 
   // -------------------------------------------------------------------------
+  // getWidgetsByInstanceId
+  // -------------------------------------------------------------------------
+
+  describe('getWidgetsByInstanceId', () => {
+    it('returns an empty array without calling fetch when given no ids', async () => {
+      const result = await client.getWidgetsByInstanceId([]);
+      expect(result).toEqual([]);
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+
+    it('sends one repeated instanceId query param per id', async () => {
+      mockFetch.mockResolvedValue({
+        ok: true,
+        json: () => Promise.resolve([]),
+      });
+
+      await client.getWidgetsByInstanceId(['id-1', 'id-2']);
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      expect(mockFetch).toHaveBeenCalledWith(
+        'http://localhost:8002/api/sessions/session.interactions?instanceId=id-1&instanceId=id-2',
+        expect.objectContaining({ method: 'GET' })
+      );
+    });
+
+    it('deduplicates ids before building the request', async () => {
+      mockFetch.mockResolvedValue({
+        ok: true,
+        json: () => Promise.resolve([]),
+      });
+
+      await client.getWidgetsByInstanceId(['id-1', 'id-1', 'id-2']);
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      expect(mockFetch).toHaveBeenCalledWith(
+        'http://localhost:8002/api/sessions/session.interactions?instanceId=id-1&instanceId=id-2',
+        expect.objectContaining({ method: 'GET' })
+      );
+    });
+
+    it('batches more than 100 unique ids into multiple requests and merges the results', async () => {
+      const ids = Array.from({ length: 150 }, (_, i) => `id-${i}`);
+
+      mockFetch.mockImplementation((url: string) => {
+        const params = new URL(url).searchParams;
+        const batchIds = params.getAll('instanceId');
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve(
+              batchIds.map((instanceId) => ({
+                type: 'widget.upserted',
+                instance_id: instanceId,
+                event_id: `evt-${instanceId}`,
+                execution_id: 'exec-1',
+                invocation_id: 'inv-1',
+                node_uid: 'node-1',
+                payload: {
+                  type: 'widget',
+                  widgetId: instanceId,
+                  widget: 'alert',
+                  schemaVersion: '1',
+                  revision: 1,
+                  input: {},
+                },
+                interaction: null,
+              }))
+            ),
+        });
+      });
+
+      const result = await client.getWidgetsByInstanceId(ids);
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+      const firstUrl = new URL(mockFetch.mock.calls[0][0]);
+      const secondUrl = new URL(mockFetch.mock.calls[1][0]);
+      expect(firstUrl.searchParams.getAll('instanceId')).toHaveLength(100);
+      expect(secondUrl.searchParams.getAll('instanceId')).toHaveLength(50);
+      expect(result).toHaveLength(150);
+      expect(result.map((event) => event.instance_id).sort()).toEqual(
+        [...ids].sort()
+      );
+    });
+
+    it('defaults a non-array response to an empty array', async () => {
+      mockFetch.mockResolvedValue({
+        ok: true,
+        json: () => Promise.resolve(null),
+      });
+
+      const result = await client.getWidgetsByInstanceId(['id-1']);
+      expect(result).toEqual([]);
+    });
+  });
+
+  // -------------------------------------------------------------------------
   // replyToInteraction
   // -------------------------------------------------------------------------
 

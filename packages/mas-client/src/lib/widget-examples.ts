@@ -50,6 +50,7 @@ export const EXAMPLE_EXECUTION_ID = 'exec-example-1';
 export const EXAMPLE_INVOCATION_ID = 'inv-example-1';
 export const EXAMPLE_WIDGET_ID = 'widget-product-choice';
 export const EXAMPLE_INTERACTION_ID = 'interaction-product-choice';
+export const EXAMPLE_INSTANCE_ID = 'instance-product-choice';
 
 const BASE_OPTIONS = [
   'OpenShift Container Platform',
@@ -70,6 +71,7 @@ const EXAMPLE_ANSWER_SCHEMA = {
 /** Step 1 — the widget is shown for the first time. Display-only, envelope revision 1. */
 export const exampleWidgetUpsertedEvent: WidgetUpsertedEvent = {
   type: 'widget.upserted',
+  instance_id: EXAMPLE_INSTANCE_ID,
   event_id: 'evt-example-1',
   execution_id: EXAMPLE_EXECUTION_ID,
   invocation_id: EXAMPLE_INVOCATION_ID,
@@ -124,6 +126,7 @@ export const exampleWidgetUpsertedRevisionBumpEvent: WidgetUpsertedEvent = {
  */
 export const exampleInteractionRequestedEvent: InteractionRequestedEvent = {
   type: 'interaction.requested',
+  instance_id: EXAMPLE_INSTANCE_ID,
   event_id: 'evt-example-3',
   execution_id: EXAMPLE_EXECUTION_ID,
   invocation_id: EXAMPLE_INVOCATION_ID,
@@ -166,6 +169,7 @@ export const exampleInteractionReply: InteractionReply = {
  */
 export const exampleInteractionAnsweredEvent: InteractionUpdatedEvent = {
   type: 'interaction.updated',
+  instance_id: EXAMPLE_INSTANCE_ID,
   event_id: 'evt-example-4',
   execution_id: EXAMPLE_EXECUTION_ID,
   invocation_id: EXAMPLE_INVOCATION_ID,

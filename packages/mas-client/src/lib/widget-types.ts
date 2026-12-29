@@ -39,6 +39,13 @@ export interface WidgetEnvelope {
 /** Display-only widget — does not pause the agent or require user input. */
 export interface WidgetUpsertedEvent {
   type: 'widget.upserted';
+  /**
+   * Stable, backend-assigned identifier for this widget instance, independent
+   * of `execution_id`/`invocation_id`/`widgetId`. Used to resolve `<widget
+   * ref="..." />` placeholders embedded in a turn's final answer text via
+   * `getWidgetsByInstanceId` — see WIDGETS.md.
+   */
+  instance_id: string;
   event_id: string;
   execution_id: string;
   invocation_id: string;
@@ -89,6 +96,7 @@ export interface InteractionState {
 /** Input widget — the requesting agent is paused awaiting an answer. */
 export interface InteractionRequestedEvent {
   type: 'interaction.requested';
+  instance_id: string;
   event_id: string;
   execution_id: string;
   invocation_id: string;
@@ -100,6 +108,7 @@ export interface InteractionRequestedEvent {
 /** Full-replacement status update for a previously requested interaction. */
 export interface InteractionUpdatedEvent {
   type: 'interaction.updated';
+  instance_id: string;
   event_id: string;
   execution_id: string;
   invocation_id: string;
