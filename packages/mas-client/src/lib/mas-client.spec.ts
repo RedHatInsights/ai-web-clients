@@ -438,7 +438,45 @@ describe('MASClient', () => {
       // Allow the fire-and-forget cancelSession microtask to settle
       await Promise.resolve();
 
-      expect(cancelSpy).toHaveBeenCalledWith('session-abc-123');
+      expect(cancelSpy).toHaveBeenCalledWith('session-abc-123', {
+        headers: undefined,
+      });
+    });
+
+    it('forwards the caller Authorization header to the cancel request on abort', async () => {
+      const controller = new AbortController();
+      const cancelSpy = jest.spyOn(client, 'cancelSession').mockResolvedValue({
+        sessionId: 'session-abc-123',
+        status: 'CANCELLED',
+      });
+
+      mockFetch
+        .mockResolvedValueOnce({
+          ok: true,
+          json: () => Promise.resolve({ sessionId: 'session-abc-123' }),
+        }) // submit
+        .mockResolvedValueOnce({
+          ok: true,
+          body: ndjsonStream({ type: 'heartbeat' }, { type: 'stream_end' }),
+        }) // subscribe
+        .mockResolvedValueOnce(completedChatState('')); // getChatState after stream_end
+
+      controller.abort();
+
+      await client
+        .sendMessage('session-abc-123', 'Hi', {
+          stream: true,
+          signal: controller.signal,
+          headers: { Authorization: 'Bearer tok' },
+        })
+        .catch(() => {});
+
+      // Allow the fire-and-forget cancelSession microtask to settle
+      await Promise.resolve();
+
+      expect(cancelSpy).toHaveBeenCalledWith('session-abc-123', {
+        headers: { Authorization: 'Bearer tok' },
+      });
     });
 
     it('resolves with a CANCELLED result immediately (instead of rejecting or polling) when aborted before the stream opens', async () => {
@@ -463,7 +501,9 @@ describe('MASClient', () => {
         signal: controller.signal,
       });
 
-      expect(cancelSpy).toHaveBeenCalledWith('session-abc-123');
+      expect(cancelSpy).toHaveBeenCalledWith('session-abc-123', {
+        headers: undefined,
+      });
       expect(getChatStateSpy).not.toHaveBeenCalled();
       expect(result.additionalAttributes?.status).toBe('CANCELLED');
       expect(result.answer).toBe('');
@@ -510,7 +550,9 @@ describe('MASClient', () => {
 
       const result = await resultPromise;
 
-      expect(cancelSpy).toHaveBeenCalledWith('session-abc-123');
+      expect(cancelSpy).toHaveBeenCalledWith('session-abc-123', {
+        headers: undefined,
+      });
       expect(getChatStateSpy).not.toHaveBeenCalled();
       expect(result.additionalAttributes?.status).toBe('CANCELLED');
       expect(result.answer).toBe('');

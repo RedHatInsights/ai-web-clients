@@ -189,9 +189,9 @@ export class MASClient implements IAIClient<MASAdditionalAttributes> {
       // transition — check upfront for pre-aborted signals.
       let cancelResult: Promise<CancelSessionResponse | void> | undefined;
       const onAbort = () => {
-        cancelResult = this.cancelSession(conversationId).catch(
-          () => undefined
-        );
+        cancelResult = this.cancelSession(conversationId, {
+          headers: options.headers,
+        }).catch(() => undefined);
       };
       if (signal.aborted) {
         onAbort();
