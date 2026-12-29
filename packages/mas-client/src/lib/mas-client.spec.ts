@@ -315,6 +315,9 @@ describe('MASClient', () => {
         handleChunk: (c) => chunks.push(c),
       });
 
+      expect(chunks[0].additionalAttributes.executionId).toBe(
+        'session-abc-123'
+      );
       expect(chunks[0].additionalAttributes.statusMessages).toEqual([
         'Understanding your request...',
       ]);
@@ -360,6 +363,45 @@ describe('MASClient', () => {
       });
 
       expect(result.additionalAttributes?.statusMessages).toBeUndefined();
+      expect(result.additionalAttributes?.executionId).toBeUndefined();
+    });
+
+    it('takes executionId from the assistant reply when the stream omits it', async () => {
+      mockFetch
+        .mockResolvedValueOnce({
+          ok: true,
+          json: () => Promise.resolve({ sessionId: 'session-abc-123' }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          body: ndjsonStream({ type: 'stream_end' }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              messages: [
+                {
+                  role: 'user',
+                  content: 'Hi',
+                  metadata: { execution_id: 'exec-1' },
+                },
+                {
+                  role: 'assistant',
+                  content: 'Hello',
+                  metadata: { execution_id: 'exec-1' },
+                },
+              ],
+              output: 'Hello',
+              status: 'COMPLETED',
+            }),
+        });
+
+      const result = await client.sendMessage('session-abc-123', 'Hi', {
+        stream: true,
+      });
+
+      expect(result.additionalAttributes?.executionId).toBe('exec-1');
     });
 
     it('emits an error chunk with status FAILED on stream_error', async () => {
@@ -809,6 +851,82 @@ describe('MASClient', () => {
   // replyToInteraction
   // -------------------------------------------------------------------------
 
+  describe('sendMessageFeedback', () => {
+    it('posts a rating for one assistant reply', async () => {
+      const saved = {
+        feedbackId: 'feedback-1',
+        sessionId: 'session-abc-123',
+        executionId: 'exec-1',
+        rating: 'negative',
+        categories: ['inaccurate'],
+        comment: 'The date is incorrect.',
+        createdAt: '2026-12-25T09:30:00.000Z',
+        updatedAt: '2026-12-25T09:30:00.000Z',
+      };
+      mockFetch.mockResolvedValue({
+        ok: true,
+        json: () => Promise.resolve(saved),
+      });
+
+      const result = await client.sendMessageFeedback(
+        'session-abc-123',
+        'exec-1',
+        {
+          rating: 'negative',
+          categories: ['inaccurate'],
+          comment: 'The date is incorrect.',
+        }
+      );
+
+      expect(result).toEqual(saved);
+      expect(mockFetch).toHaveBeenCalledWith(
+        'http://localhost:8002/api/sessions/session.feedback.submit',
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({
+            sessionId: 'session-abc-123',
+            executionId: 'exec-1',
+            rating: 'negative',
+            categories: ['inaccurate'],
+            comment: 'The date is incorrect.',
+          }),
+        })
+      );
+    });
+
+    it('omits empty categories and comment so a rating-only submit clears them', async () => {
+      mockFetch.mockResolvedValue({
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            feedbackId: 'feedback-1',
+            sessionId: 'session-abc-123',
+            executionId: 'exec-1',
+            rating: 'positive',
+            categories: [],
+            comment: null,
+            createdAt: '2026-12-25T09:30:00.000Z',
+            updatedAt: '2026-12-25T09:30:00.000Z',
+          }),
+      });
+
+      await client.sendMessageFeedback('session-abc-123', 'exec-1', {
+        rating: 'positive',
+      });
+
+      expect(mockFetch).toHaveBeenCalledWith(
+        'http://localhost:8002/api/sessions/session.feedback.submit',
+        expect.objectContaining({
+          body: JSON.stringify({
+            sessionId: 'session-abc-123',
+            executionId: 'exec-1',
+            rating: 'positive',
+          }),
+        })
+      );
+    });
+  });
+
   describe('replyToInteraction', () => {
     it('posts the reply and returns the backend confirmation', async () => {
       mockFetch.mockResolvedValue({
@@ -975,6 +1093,7 @@ describe('MASClient', () => {
                 role: 'assistant',
                 content: 'Hello',
                 metadata: { execution_id: 'exec-1' },
+                feedback: { rating: 'positive' },
               },
             ],
             output: 'Hello',
@@ -986,6 +1105,10 @@ describe('MASClient', () => {
       expect(result).not.toBeNull();
       expect(result![0].message_id).toBe('exec-1');
       expect(result![1].message_id).toBe('exec-1');
+      expect(result![0].additionalAttributes?.executionId).toBe('exec-1');
+      expect(result![1].additionalAttributes?.executionId).toBe('exec-1');
+      expect(result![0].additionalAttributes?.feedbackRating).toBeUndefined();
+      expect(result![1].additionalAttributes?.feedbackRating).toBe('positive');
     });
   });
 
