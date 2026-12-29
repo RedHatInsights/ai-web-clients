@@ -38,6 +38,10 @@ export interface ChatMessage {
   additional_kwargs?: Record<string, unknown> | null;
   sender_id?: string;
   metadata?: Record<string, unknown>;
+  /** Present on an assistant reply the caller has already rated. */
+  feedback?: {
+    rating: MessageRating;
+  } | null;
 }
 
 export interface SessionChatResponse {
@@ -89,6 +93,46 @@ export interface CancelSessionResponse {
 export interface HealthCheckResponse {
   status: string;
   message: string;
+}
+
+// --- Message feedback ---
+
+export type MessageRating = 'positive' | 'negative';
+
+export type PositiveFeedbackCategory =
+  | 'solved_my_issue'
+  | 'easy_to_understand'
+  | 'accurate';
+
+export type NegativeFeedbackCategory =
+  | 'did_not_solve_my_issue'
+  | 'confusing'
+  | 'inaccurate';
+
+export type FeedbackCategory =
+  | PositiveFeedbackCategory
+  | NegativeFeedbackCategory;
+
+/**
+ * Body fields for POST /api/sessions/session.feedback.submit, excluding the
+ * session and execution ids, which are passed as separate arguments.
+ * Categories must match the rating. Omit categories and comment to clear them.
+ */
+export interface MessageFeedbackRequest {
+  rating: MessageRating;
+  categories?: FeedbackCategory[];
+  comment?: string;
+}
+
+export interface MessageFeedbackResponse {
+  feedbackId: string;
+  sessionId: string;
+  executionId: string;
+  rating: MessageRating;
+  categories: FeedbackCategory[];
+  comment: string | null;
+  createdAt: string;
+  updatedAt: string;
 }
 
 // --- Errors ---
@@ -150,4 +194,15 @@ export type MASAdditionalAttributes = {
    * omitted entirely for turns that never emit one.
    */
   statusMessages?: string[];
+  /**
+   * Execution id of the assistant reply this turn belongs to. Required by
+   * `sendMessageFeedback`. Taken from stream events and, once the turn
+   * finishes, from the assistant message metadata on the chat state.
+   */
+  executionId?: string;
+  /**
+   * Rating already stored for this reply, from `session.chat.get`
+   * `messages[].feedback.rating`. Absent when the caller has not rated it.
+   */
+  feedbackRating?: MessageRating;
 };

@@ -21,6 +21,8 @@ import {
   CancelSessionResponse,
   HealthCheckResponse,
   MASAdditionalAttributes,
+  MessageFeedbackRequest,
+  MessageFeedbackResponse,
 } from './types';
 import {
   InteractionReply,
@@ -240,17 +242,27 @@ export class MASClient implements IAIClient<MASAdditionalAttributes> {
       return null;
     }
 
-    return chatState.messages.map((msg) => ({
-      answer: msg.role === 'assistant' ? msg.content : '',
-      input: msg.role === 'user' ? msg.content : '',
-      message_id: msg.metadata?.['execution_id'] as string,
-      conversationId,
-      date: new Date(),
-      additionalAttributes: {
-        output: chatState.output,
-        status: chatState.status,
-      },
-    }));
+    return chatState.messages.map((msg) => {
+      const executionId = msg.metadata?.['execution_id'];
+      const feedbackRating = msg.feedback?.rating;
+      return {
+        answer: msg.role === 'assistant' ? msg.content : '',
+        input: msg.role === 'user' ? msg.content : '',
+        message_id: executionId as string,
+        conversationId,
+        date: new Date(),
+        additionalAttributes: {
+          output: chatState.output,
+          status: chatState.status,
+          ...(typeof executionId === 'string' && executionId
+            ? { executionId }
+            : {}),
+          ...(feedbackRating === 'positive' || feedbackRating === 'negative'
+            ? { feedbackRating }
+            : {}),
+        },
+      };
+    });
   }
 
   async healthCheck(options?: RequestOptions): Promise<HealthCheckResponse> {
@@ -394,6 +406,39 @@ export class MASClient implements IAIClient<MASAdditionalAttributes> {
    * ended; callers should refetch saved state via `getSessionInteractions`
    * rather than retry blindly.
    */
+  /**
+   * Save or replace the caller's rating for one assistant reply.
+   *
+   * `executionId` is the reply's `metadata.execution_id` (also exposed as
+   * `additionalAttributes.executionId`). Send a complete replacement on
+   * edits: omitted `categories` and `comment` clear any previously saved
+   * detail. The backend accepts at most three categories, and they must
+   * belong to the chosen rating.
+   */
+  async sendMessageFeedback(
+    sessionId: string,
+    executionId: string,
+    feedback: MessageFeedbackRequest,
+    options?: RequestOptions
+  ): Promise<MessageFeedbackResponse> {
+    return this.makeRequest<MessageFeedbackResponse>(
+      '/api/sessions/session.feedback.submit',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          sessionId,
+          executionId,
+          rating: feedback.rating,
+          ...(feedback.categories?.length
+            ? { categories: feedback.categories }
+            : {}),
+          ...(feedback.comment ? { comment: feedback.comment } : {}),
+        }),
+        ...options,
+      }
+    );
+  }
+
   async replyToInteraction(
     reply: InteractionReply,
     options?: RequestOptions

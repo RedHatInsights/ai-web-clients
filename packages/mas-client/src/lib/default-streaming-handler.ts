@@ -36,6 +36,7 @@ export class DefaultStreamingHandler {
   private agentMap = new Map<string, ActiveAgent>();
   private widgetStore: WidgetStore = createWidgetStore();
   private statusMessages: string[] = [];
+  private executionId?: string;
   private streamPromise: Promise<IMessageResponse<MASAdditionalAttributes>>;
 
   constructor(
@@ -105,6 +106,25 @@ export class DefaultStreamingHandler {
     return { statusMessages: [...this.statusMessages] };
   }
 
+  private noteExecutionId(value: unknown): void {
+    if (this.executionId || typeof value !== 'string' || !value.trim()) return;
+    this.executionId = value;
+  }
+
+  private executionAttributes(): Partial<MASAdditionalAttributes> {
+    return this.executionId ? { executionId: this.executionId } : {};
+  }
+
+  private noteExecutionIdFromChat(chatState: SessionChatResponse): void {
+    const messages = chatState.messages ?? [];
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      const message = messages[index];
+      if (message.role !== 'assistant') continue;
+      this.noteExecutionId(message.metadata?.['execution_id']);
+      if (this.executionId) return;
+    }
+  }
+
   private async processStream(): Promise<
     IMessageResponse<MASAdditionalAttributes>
   > {
@@ -147,6 +167,7 @@ export class DefaultStreamingHandler {
           // (the agent may still emit llm_token events after an interaction is
           // requested; it only actually pauses once the backend decides to).
           if (isWidgetStreamEvent(parsed)) {
+            this.noteExecutionId(parsed.execution_id);
             if (applySessionInteractionEvent(this.widgetStore, parsed)) {
               const widgetChunk: IStreamChunk<MASAdditionalAttributes> = {
                 messageId: this.messageId,
@@ -156,6 +177,7 @@ export class DefaultStreamingHandler {
                   activeAgents: this.activeAgents(),
                   ...this.widgetAttributes(),
                   ...this.statusAttributes(),
+                  ...this.executionAttributes(),
                 },
               };
               this.handleChunk(widgetChunk);
@@ -164,6 +186,7 @@ export class DefaultStreamingHandler {
           }
 
           const event = parsed as StreamEvent;
+          this.noteExecutionId(event.execution_id);
 
           switch (event.type) {
             case 'heartbeat':
@@ -182,6 +205,7 @@ export class DefaultStreamingHandler {
                     activeAgents: this.activeAgents(),
                     ...this.widgetAttributes(),
                     ...this.statusAttributes(),
+                    ...this.executionAttributes(),
                   },
                 };
                 this.handleChunk(statusChunk);
@@ -204,6 +228,7 @@ export class DefaultStreamingHandler {
                     activeAgents: this.activeAgents(),
                     ...this.widgetAttributes(),
                     ...this.statusAttributes(),
+                    ...this.executionAttributes(),
                   },
                 };
                 this.handleChunk(chunk);
@@ -240,6 +265,7 @@ export class DefaultStreamingHandler {
                   activeAgents: this.activeAgents(),
                   ...this.widgetAttributes('FAILED'),
                   ...this.statusAttributes(),
+                  ...this.executionAttributes(),
                 },
               };
               this.handleChunk(errorChunk);
@@ -259,6 +285,7 @@ export class DefaultStreamingHandler {
       // Fetch final state after stream ends
       try {
         const chatState = await this.getChatState(this.sessionId);
+        this.noteExecutionIdFromChat(chatState);
         if (chatState.output) {
           accumulatedAnswer = chatState.output;
           this.messageBuffer = accumulatedAnswer;
@@ -271,6 +298,7 @@ export class DefaultStreamingHandler {
           activeAgents: this.activeAgents(),
           ...this.widgetAttributes(chatState.status),
           ...this.statusAttributes(),
+          ...this.executionAttributes(),
         };
 
         const finalChunk: IStreamChunk<MASAdditionalAttributes> = {
@@ -295,6 +323,7 @@ export class DefaultStreamingHandler {
           additionalAttributes: {
             ...this.widgetAttributes(),
             ...this.statusAttributes(),
+            ...this.executionAttributes(),
           },
         };
       }
