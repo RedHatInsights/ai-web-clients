@@ -141,11 +141,11 @@ interaction being answered.
 
 | File | What it adds |
 |---|---|
-| `src/lib/widget-types.ts` | The wire types: `WidgetEnvelope`, `WidgetUpsertedEvent`, `InteractionState`/`InteractionRequest`, `InteractionIdentity`/`InteractionReply`, `InteractionRequestedEvent`/`InteractionUpdatedEvent`, `SessionInteractionEvent` (the union), `ReplyToInteractionResponse`, shallow type guards (`isWidgetUpsertedEvent`, `isInteractionRequestedEvent`, `isInteractionUpdatedEvent`, `isWidgetStreamEvent`), and deep structural validators (`isValidWidgetEnvelope`, `isValidInteractionState`) that check IDs/revision/`input` shape beyond the `type` tag. |
+| `src/lib/widget-types.ts` | The wire types: `WidgetEnvelope`, `WidgetUpsertedEvent`, `InteractionState`/`InteractionRequest`, `InteractionIdentity`/`InteractionReply`, `InteractionRequestedEvent`/`InteractionUpdatedEvent`, `SessionInteractionEvent` (the union), `ReplyToInteractionResponse`, shallow type guards (`isWidgetUpsertedEvent`, `isInteractionRequestedEvent`, `isInteractionUpdatedEvent`, `isWidgetStreamEvent`), and deep structural validators (`isValidWidgetEnvelope`, `isValidInteractionState`) that check IDs/revision/`input` shape beyond the `type` tag. Every event also carries a stable `instance_id`, used by `getWidgetsByInstanceId` below. |
 | `src/lib/widget-store.ts` | A pure, framework-agnostic `Map`-based store that applies stream/restore events, deduplicates by revision (display and interaction tracked independently), and extracts widget instances — optionally scoped to one `executionId` so widgets from one conversation turn don't leak onto another. Runs every event through the validators above before touching the store, so a malformed packet is dropped rather than corrupting state or crashing the stream. Also exports `applyWidgetInstance`, the revision-safe way to fold a `StoredWidgetInstance` straight from a stream chunk into a separately-owned `WidgetStore`. No React, no rendering — importable by any host. |
 | `src/lib/widget-examples.ts` | The shared, test-backed fixture from the worked example above — a stable path any host can import or link to. |
 | `src/lib/types.ts` | `MASAdditionalAttributes` gained two fields: `widgets?: StoredWidgetInstance[]` and `hasPendingInteraction?: boolean`. |
-| `src/lib/client.ts` | Two new `MASClient` methods: `getSessionInteractions(sessionId, executionId?)` (`GET /api/sessions/session.interactions`) and `replyToInteraction(reply)` (`POST /api/sessions/session.interaction.reply`). |
+| `src/lib/client.ts` | New `MASClient` methods: `getSessionInteractions(sessionId, executionId?)` (`GET /api/sessions/session.interactions`), `getWidgetsByInstanceId(instanceIds)` (same endpoint, keyed by `instanceId` instead, no `sessionId` required, auto-batched at 100 ids/request), and `replyToInteraction(reply)` (`POST /api/sessions/session.interaction.reply`). |
 | `src/lib/default-streaming-handler.ts` | The NDJSON loop now recognizes widget/interaction packets separately from the existing `StreamEventType` union, applies them to a per-turn `WidgetStore`, and merges `widgets` / `hasPendingInteraction` into **every** emitted chunk's `additionalAttributes` (same pattern already used for `activeAgents`). The text stream is never paused for a widget/interaction event — the agent may keep emitting tokens until the backend itself decides to pause. |
 | `src/lib/index.ts` | Exports the new modules. |
 
@@ -227,6 +227,30 @@ if (executionId) {
 const widgets = executionId ? extractWidgetInstances(store, executionId) : [];
 ```
 
+### Rendering `<widget ref="..." revision="N" />` tags in a finished answer
+
+A turn's final answer text can embed placeholders like
+`<widget ref="550e8400-e29b-51d4-a716-446655440000" revision="1" />` on their
+own line — a `instance_id`/`payload.revision` pair identifying a widget shown
+earlier in that same turn. Resolve them with `getWidgetsByInstanceId`, which
+hits the same `/api/sessions/session.interactions` endpoint as
+`getSessionInteractions` but by stable instance id, with **no `sessionId`
+required**:
+
+```typescript
+const refs = ['550e8400-e29b-51d4-a716-446655440000', '550e8400-e29b-51d4-a716-446655440001'];
+const events = await client.getWidgetsByInstanceId(refs);
+
+const byRef = new Map(events.map((event) => [event.instance_id, event]));
+// Match tag `ref` -> event.instance_id, tag `revision` -> payload.revision.
+// If the exact revision isn't present, render "Widget unavailable" in place
+// of the tag and keep the surrounding text.
+```
+
+Ids are deduplicated and batched in groups of up to 100 per request
+automatically — a caller with more than 100 unique refs across a long chat
+history does not need to chunk them itself.
+
 ### Merging live widgets into that same shared store
 
 A host that needs widget state across more than one `sendMessage` call (e.g.
@@ -285,6 +309,6 @@ await client.sendMessage(conversationId, 'Which version?', {
 See `src/lib/widget-store.spec.ts` for the store's dedup/revision/validation
 behavior, `src/lib/widget-examples.spec.ts` for the worked example above run
 end to end through `MASClient`, and the `sendMessage (streaming) — widgets`
-and `getSessionInteractions` / `replyToInteraction` blocks in
-`src/lib/mas-client.spec.ts` for the client and streaming-handler
+and `getSessionInteractions` / `getWidgetsByInstanceId` / `replyToInteraction`
+blocks in `src/lib/mas-client.spec.ts` for the client and streaming-handler
 integration.

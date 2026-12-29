@@ -17,6 +17,7 @@ const widgetUpserted = (
   overrides: Partial<WidgetUpsertedEvent> = {}
 ): WidgetUpsertedEvent => ({
   type: 'widget.upserted',
+  instance_id: 'instance-1',
   event_id: 'evt-1',
   execution_id: 'exec-1',
   invocation_id: 'inv-1',
@@ -37,6 +38,7 @@ const interactionRequested = (
   overrides: Partial<InteractionRequestedEvent> = {}
 ): InteractionRequestedEvent => ({
   type: 'interaction.requested',
+  instance_id: 'instance-2',
   event_id: 'evt-2',
   execution_id: 'exec-1',
   invocation_id: 'inv-1',

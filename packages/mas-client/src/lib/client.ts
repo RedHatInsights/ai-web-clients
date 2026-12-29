@@ -385,6 +385,52 @@ export class MASClient implements IAIClient<MASAdditionalAttributes> {
   }
 
   /**
+   * Fetches widget/interaction state by stable instance id, with no
+   * `sessionId` required.
+   *
+   * This is the restore path for `<widget ref="..." revision="N" />`
+   * placeholders embedded in a turn's final answer text (see WIDGETS.md):
+   * the host extracts the referenced instance ids from the rendered answer
+   * and resolves them here instead of from the live stream's widget store.
+   *
+   * Ids are deduplicated and batched in groups of up to 100 per request (one
+   * `GET` per batch, issued concurrently); the merged result preserves no
+   * particular order across batches.
+   */
+  async getWidgetsByInstanceId(
+    instanceIds: string[],
+    options?: RequestOptions
+  ): Promise<SessionInteractionEvent[]> {
+    const uniqueIds = Array.from(new Set(instanceIds));
+    if (uniqueIds.length === 0) {
+      return [];
+    }
+
+    const BATCH_SIZE = 100;
+    const batches: string[][] = [];
+    for (let i = 0; i < uniqueIds.length; i += BATCH_SIZE) {
+      batches.push(uniqueIds.slice(i, i + BATCH_SIZE));
+    }
+
+    const results = await Promise.all(
+      batches.map(async (batch) => {
+        const params = new URLSearchParams();
+        batch.forEach((instanceId) => params.append('instanceId', instanceId));
+        const result = await this.makeRequest<SessionInteractionEvent[]>(
+          `/api/sessions/session.interactions?${params.toString()}`,
+          {
+            method: 'GET',
+            ...options,
+          }
+        );
+        return Array.isArray(result) ? result : [];
+      })
+    );
+
+    return results.flat();
+  }
+
+  /**
    * Submits a human answer for a pending HITL interaction, unblocking the
    * agent that is waiting on it.
    *

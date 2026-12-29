@@ -29,6 +29,9 @@ app.use(mockLogger);
 
 // In-memory storage
 const sessions = new Map();
+// Widget/interaction events, keyed by their stable instance_id — the restore
+// path for GET /api/sessions/session.interactions?instanceId=...
+const widgetsByInstanceId = new Map();
 const blueprints = new Map([
   [
     'default-blueprint',
@@ -143,8 +146,34 @@ app.post('/api/sessions/user.session.submit', (req, res) => {
     sender_id: 'user',
   });
 
+  // One demo widget per turn: shown live mid-stream (widget.upserted, same as today),
+  // then referenced by the final answer text via a <widget ref> tag
+  // exercising the full unmount-then-reformat path end to end.
+  const executionId = `exec-${uuidv4().slice(0, 8)}`;
+  const widgetInstanceId = uuidv4();
+  const widgetEvent = {
+    type: 'widget.upserted',
+    instance_id: widgetInstanceId,
+    event_id: `evt-${uuidv4().slice(0, 8)}`,
+    execution_id: executionId,
+    invocation_id: `${executionId}-inv-1`,
+    node_uid: 'agent-node',
+    payload: {
+      type: 'widget',
+      widgetId: 'demo-widget',
+      widget: 'alert',
+      schemaVersion: '1.0',
+      revision: 1,
+      input: { title: 'Demo widget', message: `Shown for: "${userPrompt}"` },
+    },
+    interaction: null,
+  };
+  widgetsByInstanceId.set(widgetInstanceId, widgetEvent);
+
   // Generate AI response and add it
-  const aiResponse = generateAIResponse(userPrompt);
+  const aiResponse = `${generateAIResponse(
+    userPrompt
+  )}\n\n<widget ref="${widgetInstanceId}" revision="1" />`;
   session.messages.push({
     role: 'assistant',
     content: aiResponse,
@@ -154,6 +183,7 @@ app.post('/api/sessions/user.session.submit', (req, res) => {
   session.output = aiResponse;
   session.status = 'COMPLETED';
   session.last_active_at = new Date().toISOString();
+  session.lastWidgetEvent = widgetEvent;
 
   const workflowId = `wf-${uuidv4().slice(0, 8)}`;
 
@@ -198,6 +228,14 @@ app.get('/api/sessions/session.subscribe', async (req, res) => {
   const words = fullResponse.split(' ');
   // Send initial heartbeat
   res.write(JSON.stringify({ type: 'heartbeat' }) + '\n');
+
+  // Mid-run widget: shown live while the turn is RUNNING, same as the real
+  // backend's widget.upserted packets. The UI unmounts this once the turn ends
+  // and re-resolves it from the embedded <widget ref> tag in the final answer.
+  if (session.lastWidgetEvent) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    res.write(JSON.stringify(session.lastWidgetEvent) + '\n');
+  }
 
   for (let i = 0; i < words.length; i++) {
     const chunk = (i > 0 ? ' ' : '') + words[i];
@@ -255,6 +293,36 @@ app.get('/api/sessions/session.chat.get', (req, res) => {
     status: session.status,
     status_message: null,
   });
+});
+
+// Session/widget interactions — resolves either by instanceId (no sessionId
+// required, the <widget ref> restore path) or by sessionId/executionId (the
+// mid-run restore-after-reconnect path).
+app.get('/api/sessions/session.interactions', (req, res) => {
+  const { sessionId, executionId } = req.query;
+  let instanceIds = req.query.instanceId;
+
+  if (instanceIds !== undefined) {
+    if (!Array.isArray(instanceIds)) {
+      instanceIds = String(instanceIds)
+        .split(',')
+        .map((id) => id.trim())
+        .filter(Boolean);
+    }
+    const events = instanceIds
+      .map((id) => widgetsByInstanceId.get(id))
+      .filter(Boolean);
+    return res.json(events);
+  }
+
+  if (!sessionId || !sessions.has(sessionId)) {
+    return res.status(404).json({ error: 'Session not found' });
+  }
+
+  const session = sessions.get(sessionId);
+  const event = session.lastWidgetEvent;
+  const matches = event && (!executionId || event.execution_id === executionId);
+  res.json(matches ? [event] : []);
 });
 
 // List user sessions
@@ -340,6 +408,7 @@ const server = app.listen(port, () => {
     { method: 'POST', path: '/api/sessions/user.session.submit' },
     { method: 'GET', path: '/api/sessions/session.subscribe' },
     { method: 'GET', path: '/api/sessions/session.chat.get' },
+    { method: 'GET', path: '/api/sessions/session.interactions' },
     { method: 'GET', path: '/api/sessions/session.user.list' },
     { method: 'DELETE', path: '/api/sessions/session.delete' },
     { method: 'POST', path: '/api/sessions/session.cancel' },
